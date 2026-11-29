@@ -14,7 +14,14 @@ name: Debug APK
 # 会触发 Gradle 版本低于 Flutter 最低要求的报错。
 
 on:
+  # 手动触发（任意分支）
   workflow_dispatch:
+  # 主分支每次推送自动构建，保证 Actions 里的包永远是最新提交
+  # （此前只留了 workflow_dispatch，main 上的新提交不会自动出包，
+  #  于是「构建产物不含最新提交」看起来像分支问题）
+  push:
+    branches:
+      - main
 
 concurrency:
   group: debug-apk-${{ github.ref }}
