@@ -32,12 +32,6 @@ extension on _AboutPageState {
     return profile.signature.replaceAll(RegExp(r'\[[^\[\]]*\]'), '').trim();
   }
 
-  @override
-  void initState() {
-    super.initState();
-    _loadAuthor();
-  }
-
   /// 加载开发者资料：先读持久化缓存（带有效期），失效或 [force] 时抓取并写回
   Future<void> _loadAuthor({bool force = false}) async {
     // 固定本次加载所用的站点与 UID，避免加载途中切换站点导致串号

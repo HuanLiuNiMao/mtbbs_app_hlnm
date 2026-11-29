@@ -136,13 +136,11 @@ class _AboutPageState extends State<AboutPage> {
   /// 当前 [_author] 对应的站点（切换站点后需重新加载，避免显示别的站的资料）
   String? _authorLoadedHost;
 
-
   @override
   void initState() {
     super.initState();
     _loadAuthor();
   }
-
 
   @override
   Widget build(BuildContext context) {

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mtbbs/config/brand_colors.dart';
 import 'package:mtbbs/core/app/runtime/app_capabilities.dart';
+import 'package:mtbbs/core/app/guard/verification_gate.dart';
 import 'package:mtbbs/core/app/site/site_session.dart';
 import 'package:mtbbs/core/app/site/site_scope.dart';
 import 'package:mtbbs/config/app_typography.dart';
