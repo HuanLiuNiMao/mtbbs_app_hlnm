@@ -137,6 +137,11 @@ object McpFloatingBallBridge {
                 setBallColor(lastColor)
                 idleDelayMillis = lastIdleMillis
                 onBallClick = { channel?.invokeMethod("onClick", null) }
+                onBallLongClick = {
+                    // 长按 = 用户要求关球：先通知 Dart 同步 MCP 开关，再移除视图
+                    channel?.invokeMethod("onBallDismissed", null)
+                    mainHandler.post { hideBall() }
+                }
             }
             created.attachToScreen()
             ball = created

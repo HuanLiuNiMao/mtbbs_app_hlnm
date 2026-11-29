@@ -541,6 +541,37 @@ class McpServerController extends ChangeNotifier {
     );
   }
 
+  /// 确保悬浮球在屏幕上（幂等）。
+  Future<bool> ensureFloatingBall({bool silent = false}) async {
+    await load();
+    if (!await McpFloatingBall.hasPermission()) {
+      if (!silent) {
+        _ballEnabled = false;
+        await _db.setSettingBool(_kBallEnabled, false);
+        notifyListeners();
+      }
+      return false;
+    }
+    final shown = await McpFloatingBall.show(
+      color: floatingBallColor,
+      idleSeconds: _ballIdleSeconds,
+    );
+    if (!shown && !silent) {
+      _ballEnabled = false;
+      await _db.setSettingBool(_kBallEnabled, false);
+      notifyListeners();
+    }
+    return shown;
+  }
+
+  /// 从系统授权页返回后调用（幂等 + 静默）。
+  Future<void> recheckFloatingBall() async {
+    await load();
+    if (!_ballEnabled) return;
+    if (await McpFloatingBall.isShowing()) return;
+    await ensureFloatingBall(silent: true);
+  }
+
   // ==================== 访问令牌管理 ====================
 
   Future<void> _loadTokens() async {
