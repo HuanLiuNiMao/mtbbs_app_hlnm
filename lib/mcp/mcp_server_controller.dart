@@ -549,6 +549,13 @@ class McpServerController extends ChangeNotifier {
     // false，会直接 return，表现就是「上次开着悬浮球，这次启动什么也没有」。
     await load();
     if (!_ballEnabled) return;
+    // 球代表「MCP 正在运行」，所以必须同时要求服务处于开启状态。
+    //
+    // setEnabled(false) 只是 hide() 球、**不回写 _ballEnabled**（那是用户的
+    // 开关意图，留着下次开启时自动恢复）。于是若只看 _ballEnabled，关掉 MCP
+    // 后重启 App / 从后台回前台，球就会凭空冒出来 —— 而此时 MCP 根本没跑，
+    // 点它只会得到一个连不上的服务。这里补一道 _enabled 判断即可。
+    if (!_enabled) return;
     if (!await McpFloatingBall.hasPermission()) {
       _ballEnabled = false;
       await _db.setSettingBool(_kBallEnabled, false);
@@ -588,6 +595,10 @@ class McpServerController extends ChangeNotifier {
   Future<void> recheckFloatingBall() async {
     await load();
     if (!_ballEnabled) return;
+    // 同 restoreFloatingBall：球代表「MCP 正在运行」，服务没开就不该挂球。
+    // 从后台回前台也会走这里，不加这道判断的话，关掉 MCP 后再切回 App，
+    // 球同样会凭空冒出来。
+    if (!_enabled) return;
     if (await McpFloatingBall.isShowing()) return;
     await ensureFloatingBall(silent: true);
   }
