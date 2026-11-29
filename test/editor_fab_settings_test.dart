@@ -33,7 +33,6 @@ void main() {
         quickReplies: [],
         toolbarItems: [],
         customFormats: [],
-        formatPresets: [],
         shortcuts: {},
         toolbarShortcuts: {},
         minSnapshotWordCount: 20,

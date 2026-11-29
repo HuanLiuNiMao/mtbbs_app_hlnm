@@ -147,6 +147,9 @@ class _McpQuickDialog extends StatelessWidget {
                   '默认仅监听本机 127.0.0.1；可在设置中允许非本机连接',
                   style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                 ),
+                // 悬浮球开关：从这里就能把球收起来，不必进设置页。
+                // 球本身就是这个弹窗的入口，「点进来能关」才符合直觉。
+                _floatingBallRow(cs, controller),
               ],
             ),
           ),
@@ -161,6 +164,79 @@ class _McpQuickDialog extends StatelessWidget {
         );
       },
     );
+  }
+
+  /// 悬浮球开关行。
+  ///
+  /// - 服务未开：整行置灰不可点（球代表「MCP 运行中」，服务没开挂着也没意义）
+  /// - 开启后若没授权，跳系统授权页，回来自动补显示
+  Widget _floatingBallRow(ColorScheme cs, McpServerController c) {
+    final canToggle = c.enabled;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 4),
+        Divider(height: 1, color: cs.outlineVariant),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '悬浮球',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: canToggle ? cs.onSurface : cs.onSurfaceVariant,
+                ),
+              ),
+            ),
+            Switch(
+              value: c.floatingBallEnabled,
+              onChanged: canToggle ? (v) => _toggleBall(c, v) : null,
+            ),
+          ],
+        ),
+        Text(
+          canToggle
+              ? '开着时可在其他应用上方点到；长按球也能关掉 MCP'
+              : '开启 MCP 服务后才能使用',
+          style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+        ),
+      ],
+    );
+  }
+
+  /// 切换悬浮球开关。
+  ///
+  /// 开：没授权就直接拉起系统授权页，并在这里轮询等授权生效后自动把球补上去
+  /// （与设置页同一套体验：不让用户回来再点一次）。
+  /// 关：直接收起，不动 MCP 服务。
+  Future<void> _toggleBall(McpServerController c, bool value) async {
+    if (!value) {
+      await c.setFloatingBallEnabled(false);
+      showToast('悬浮球已关闭');
+      return;
+    }
+    if (!await McpFloatingBall.hasPermission()) {
+      await McpFloatingBall.requestPermission();
+      // 拉起系统页后本弹窗会被遮住，不能用 context（不安全）；
+      // 授权回来后由 main.dart 的 生命周期观察者拿到 resumed 并自动补显示。
+      final granted = await _waitOverlayPermission();
+      if (!granted) {
+        showToast('还没有授予悬浮窗权限，可稍后再试');
+        return;
+      }
+    }
+    final ok = await c.setFloatingBallEnabled(true);
+    showToast(ok ? '悬浮球已开启' : '悬浮球没能显示，请确认悬浮窗权限');
+  }
+
+  /// 等系统授权页返回后权限生效（典型 1‒2 次，最多约 3 秒）。
+  Future<bool> _waitOverlayPermission() async {
+    for (var i = 0; i < 12; i++) {
+      if (await McpFloatingBall.hasPermission()) return true;
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    return McpFloatingBall.hasPermission();
   }
 
   /// 状态行：状态点 + 文案（运行中附带端点，便于直接复制给 AI 客户端）

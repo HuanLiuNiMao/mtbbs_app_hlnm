@@ -28,6 +28,21 @@ Future<void> showCustomFormatPicker(
     showToast('暂无自定义格式，可在设置中添加');
     return;
   }
+  // 只有一个格式时直接应用：弹一层只有一项的列表纯属多余步骤。
+  if (formats.length == 1) {
+    final only = formats.first;
+    final tpl = toolbarTemplateOf(only);
+    if (tpl != null && tpl.isNotEmpty) {
+      if (toolbarIsBlockOf(only) && !tpl.contains(kSelectTextToken)) {
+        contentCtl.insertBlockTag(tpl);
+      } else {
+        contentCtl.applyTemplate(tpl);
+      }
+      focus();
+      showToast('已应用「${only.name}」', duration: const Duration(seconds: 1));
+    }
+    return;
+  }
 
   final picked = await showDialog<ManagedItem>(
     context: context,
