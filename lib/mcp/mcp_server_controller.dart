@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 import 'package:mcp_dart/mcp_dart.dart';
@@ -8,6 +9,7 @@ import 'package:mtbbs/core/app/app_capabilities.dart';
 import 'package:mtbbs/core/utils/database_helper.dart';
 import 'package:mtbbs/core/utils/logger.dart';
 import 'package:mtbbs/mcp/mcp_authenticator.dart';
+import 'package:mtbbs/mcp/mcp_floating_ball.dart';
 import 'package:mtbbs/mcp/mcp_self_test.dart';
 import 'package:mtbbs/mcp/mcp_status_notice.dart';
 import 'package:mtbbs/mcp/mcp_token.dart';
@@ -66,6 +68,15 @@ class McpServerController extends ChangeNotifier {
   /// 旧版单令牌键（首次运行迁移为"默认令牌"，保住已配置的客户端）
   static const String _kLegacyToken = 'mcpToken';
 
+  // ── 悬浮球（实现来自 Bin 的 FloatingWindowButton，见 McpFloatingBall）──
+  /// 悬浮球开关。**独立于服务开关**：服务常在后台跑一整天，若一开服务就
+  /// 强行在屏幕上顶个球，等于替用户决定「我要一直看到它」。
+  static const String _kBallEnabled = 'mcpFloatingBallEnabled';
+  static const String _kBallColor = 'mcpFloatingBallColor';
+
+  /// 闲置多少秒后自动贴边收起；0 = 不自动收起
+  static const String _kBallIdleSeconds = 'mcpFloatingBallIdleSeconds';
+
   bool _loaded = false;
   bool _enabled = false;
   bool _allowRemote = false;
@@ -77,6 +88,15 @@ class McpServerController extends ChangeNotifier {
   bool _allowAccountSwitch = false;
   int _port = defaultPort;
   final List<McpToken> _tokens = [];
+
+  /// 悬浮球是否开启（与 [_enabled] 无关）
+  bool _ballEnabled = false;
+
+  /// 悬浮球颜色（0xAARRGGBB）
+  int _ballColor = McpFloatingBall.defaultColor.toARGB32();
+
+  /// 闲置收起秒数，0 = 不自动收起
+  int _ballIdleSeconds = McpFloatingBall.defaultIdleSeconds;
 
   /// 对外展示/连接的地址（开启局域网访问后为本机局域网 IP；否则回环）
   String _advertisedHost = loopbackHost;
@@ -115,6 +135,16 @@ class McpServerController extends ChangeNotifier {
 
   /// 用户创建的访问令牌（可多个，像 API Key 一样管理）
   List<McpToken> get tokens => List.unmodifiable(_tokens);
+
+  // ── 悬浮球（实现来自 Bin 的 FloatingWindowButton，见 McpFloatingBall）──
+  /// 悬浮球开关。默认关闭：没主动开启时不应该有东西盖在别人应用上面。
+  bool get floatingBallEnabled => _ballEnabled;
+
+  /// 悬浮球颜色
+  Color get floatingBallColor => Color(_ballColor);
+
+  /// 闲置收起秒数，0 = 不自动收起
+  int get floatingBallIdleSeconds => _ballIdleSeconds;
 
   /// 是否已有可用令牌：没有令牌时所有连接都会被拒绝
   bool get hasToken => _tokens.isNotEmpty;
@@ -181,6 +211,14 @@ class McpServerController extends ChangeNotifier {
     _allowCrossSite = (await _db.getSettingBool(_kAllowCrossSite)) ?? true;
     _allowAccountSwitch =
         (await _db.getSettingBool(_kAllowAccountSwitch)) ?? false;
+    _ballEnabled = (await _db.getSettingBool(_kBallEnabled)) ?? false;
+    _ballColor =
+        (await _db.getSettingInt(_kBallColor)) ??
+        McpFloatingBall.defaultColor.toARGB32();
+    _ballIdleSeconds =
+        ((await _db.getSettingInt(_kBallIdleSeconds)) ??
+                McpFloatingBall.defaultIdleSeconds)
+            .clamp(0, McpFloatingBall.maxIdleSeconds);
 
     await _loadTokens();
 
@@ -236,9 +274,6 @@ class McpServerController extends ChangeNotifier {
     notifyListeners();
     if (value) {
       await start();
-      // 用户主动开启：缺悬浮窗权限就直接把他带到系统授权页
-      // （`start()` 里那次是 silent 的，只尝试不打扰）。
-      unawaited(ensureFloatingBall());
     } else {
       await stop();
     }
@@ -298,16 +333,8 @@ class McpServerController extends ChangeNotifier {
         'MCP',
         '服务已启动 $endpointUrl${_allowRemote ? '（已允许非本机连接）' : ''}',
       );
-
       // Android / 鸿蒙：通知栏常驻状态，让用户明确 MCP 正在运行
       unawaited(McpStatusNotice.show(endpointUrl));
-      // Android：系统级悬浮球（真正浮在其它应用之上），是"MCP 还活着"的最直观
-      // 信号，也是离开 App 后仍能点回快捷面板的入口。
-      //
-      // 没授予「显示在其他应用上层」时这里返回 false，**不弹任何 UI**：
-      // 授权引导放在用户主动动作（开关按钮 / 设置页）里做，见
-      // `ensureFloatingBall` —— 自动启动流程里弹系统设置页会打断用户。
-      unawaited(ensureFloatingBall(silent: true));
     } catch (e) {
       _server = null;
       _boundPort = null;
@@ -370,9 +397,6 @@ class McpServerController extends ChangeNotifier {
     _lastError = null;
     notifyListeners();
     unawaited(McpStatusNotice.hide());
-    // 球随服务一起消失：球存在的唯一含义就是"MCP 正在跑"，服务停了还留球
-    // 会误导用户以为服务仍在（球在 ⇔ 进程活 ⇔ MCP 连着，三者同生共死）。
-    unawaited(McpStatusNotice.hideBall());
     if (server == null) return;
     try {
       await server.stop();
@@ -380,39 +404,6 @@ class McpServerController extends ChangeNotifier {
     } catch (e) {
       AppLogger.w('MCP', '停止服务失败: $e');
     }
-  }
-
-  // ==================== 系统级悬浮球（Android） ====================
-
-  /// 确保 MCP 悬浮球显示在**其他应用之上**（Android 独有，其余平台 no-op）。
-  ///
-  /// 返回 true = 球已在屏幕上（含本来就显示着）；false = 没有悬浮窗权限或平台不支持。
-  ///
-  /// [silent] 为 true 时只尝试、绝不跳转系统设置页 —— 用于服务自动启动
-  /// （如开机后 `bootstrap`）这条路径：用户没主动要求，突然把他扔到系统设置
-  /// 页是很糟的体验。用户**主动**开启 MCP 时应传 false，那时缺权限就直接
-  /// 把他带到授权页，并在回来后自动补显示（见 [recheckFloatingBall]）。
-  Future<bool> ensureFloatingBall({bool silent = false}) async {
-    if (!isRunning) return false;
-    if (await McpStatusNotice.showBall(endpointUrl)) return true;
-    if (silent) return false;
-    // 缺权限：带包名跳到「显示在其他应用上层」页，回来后由 App 生命周期
-    // 回调 [recheckFloatingBall] 自动补球（用户不需要再点一次开关）。
-    final opened = await McpStatusNotice.requestOverlayPermission();
-    if (!opened) {
-      AppLogger.w('MCP', '无法跳转悬浮窗授权页（ROM 可能没有该设置项）');
-    }
-    return false;
-  }
-
-  /// 从系统授权页返回后重新探测权限；有权限且服务在跑就自动把球补上。
-  ///
-  /// 幂等、静默：无权限 / 服务没跑 / 非 Android 一律什么都不做。
-  /// 调用时机由 `main.dart` 的生命周期监听负责（`resumed` 时）。
-  Future<void> recheckFloatingBall() async {
-    if (!isRunning) return;
-    if (!await McpStatusNotice.hasOverlayPermission()) return;
-    await McpStatusNotice.showBall(endpointUrl);
   }
 
   // ==================== 配置写入 ====================
@@ -461,6 +452,93 @@ class McpServerController extends ChangeNotifier {
     _allowAccountSwitch = value;
     await _db.setSettingBool(_kAllowAccountSwitch, value);
     notifyListeners();
+  }
+
+  // ==================== 悬浮球 ====================
+  // 实现来自 Bin 的 FloatingWindowButton（见 McpFloatingBall）。
+
+  /// 开 / 关悬浮球。
+  ///
+  /// 与 MCP 服务开关**完全独立**：关服务不会收走球，开服务也不会凭空冒出球。
+  /// 开启时若没有悬浮窗权限，这里**不静默失败**：把结果告诉调用方（设置页会
+  /// 弹窗引导去授权）。
+  Future<bool> setFloatingBallEnabled(bool value) async {
+    // 先等配置装载完（同 restoreFloatingBall 的理由）：
+    // 否则初始 _ballEnabled=false 且用户点的也是 false 时会提前 return。
+    await load();
+    if (_ballEnabled == value) {
+      // 值没变，但可能是「上次开着、球却因为没权限没出现」的状态：
+      // 用户此时点开关是希望它出来，因此 true 仍要尝试一次显示，
+      // 而不是直接返回 true 让 UI 显示"已开启"却没球。
+      if (!value) return true;
+    } else {
+      _ballEnabled = value;
+      await _db.setSettingBool(_kBallEnabled, value);
+      notifyListeners();
+    }
+    if (!value) {
+      await McpFloatingBall.hide();
+      return true;
+    }
+    if (!await McpFloatingBall.hasPermission()) {
+      // 记下「用户想要球」这个意图，但不强行跳授权页，
+      // 由设置页在用户点亮开关后立即引导，避免在后台自己弹系统页面。
+      return false;
+    }
+    final shown = await McpFloatingBall.show(
+      color: floatingBallColor,
+      idleSeconds: _ballIdleSeconds,
+    );
+    if (!shown) {
+      // 权限有、却 addView 失败（ROM 限制 / 服务被禁用等）：把开关回退为关，
+      // 避免设置页显示"已开启"而屏幕上什么都没有 —— 这类"假开启"最难排查。
+      _ballEnabled = false;
+      await _db.setSettingBool(_kBallEnabled, false);
+      notifyListeners();
+    }
+    return shown;
+  }
+
+  /// 悬浮球颜色（立即生效，无需重启）
+  Future<void> setFloatingBallColor(Color value) async {
+    final argb = value.toARGB32();
+    if (_ballColor == argb) return;
+    _ballColor = argb;
+    await _db.setSettingInt(_kBallColor, argb);
+    notifyListeners();
+    await McpFloatingBall.setColor(value);
+  }
+
+  /// 闲置收起秒数（0 = 不自动收起）
+  Future<void> setFloatingBallIdleSeconds(int value) async {
+    final next = value.clamp(0, McpFloatingBall.maxIdleSeconds);
+    if (_ballIdleSeconds == next) return;
+    _ballIdleSeconds = next;
+    await _db.setSettingInt(_kBallIdleSeconds, next);
+    notifyListeners();
+    await McpFloatingBall.setIdleSeconds(next);
+  }
+
+  /// 启动时恢复悬浮球（由 `main.dart` 在首帧后调用）。
+  ///
+  /// 仅在「用户上次开着 + 权限仍在」时才会真的显示；权限被系统撤销时
+  /// 自动把开关回写为关，避免设置页显示「已开启」但屏幕上什么都没有。
+  Future<void> restoreFloatingBall() async {
+    // 等配置装载完成：`main.dart` 里 bootstrap() 是 unawaited 起的，
+    // 首帧回调可能比 load() 先跑到这里 —— 那时 _ballEnabled 还是默认
+    // false，会直接 return，表现就是「上次开着悬浮球，这次启动什么也没有」。
+    await load();
+    if (!_ballEnabled) return;
+    if (!await McpFloatingBall.hasPermission()) {
+      _ballEnabled = false;
+      await _db.setSettingBool(_kBallEnabled, false);
+      notifyListeners();
+      return;
+    }
+    await McpFloatingBall.show(
+      color: floatingBallColor,
+      idleSeconds: _ballIdleSeconds,
+    );
   }
 
   // ==================== 访问令牌管理 ====================
