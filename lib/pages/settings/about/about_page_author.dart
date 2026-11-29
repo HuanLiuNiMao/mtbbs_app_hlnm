@@ -91,7 +91,7 @@ extension on _AboutPageState {
               final age = DateTime.now().difference(
                 DateTime.fromMillisecondsSinceEpoch(fetchedAt),
               );
-              if (age < _profileCacheTtl) return stale;
+              if (age < _AboutPageState._profileCacheTtl) return stale;
             }
             // 时间戳缺失或已过期 → 往下走网络
           } else {
@@ -167,7 +167,7 @@ extension on _AboutPageState {
     }
     _lastUnlockTapAt = now;
     _unlockTaps++;
-    final left = _unlockNeedTaps - _unlockTaps;
+    final left = _AboutPageState._unlockNeedTaps - _unlockTaps;
     if (left > 0) {
       showToast('再点击 $left 次进入开发者选项');
     } else {
