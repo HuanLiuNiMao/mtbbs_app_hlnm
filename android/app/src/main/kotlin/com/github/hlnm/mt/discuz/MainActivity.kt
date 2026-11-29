@@ -93,6 +93,10 @@ class MainActivity : FlutterActivity() {
         // 注入文件提供器开关（设置 → 存储与工具 →「注入文件提供器」，见 docs/29）
         AppDataFilesBridge.register(flutterEngine.dartExecutor.binaryMessenger, this)
 
+        // MCP 悬浮球（设置 → MCP → 悬浮球）。实现来自 Bin佬 的 FloatingWindowButton，
+        // 见 McpFloatingBall 类注释。
+        McpFloatingBallBridge.register(flutterEngine.dartExecutor.binaryMessenger, this)
+
         channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "mtbbs/max_screen_size",
@@ -127,40 +131,6 @@ class MainActivity : FlutterActivity() {
                     val value = pendingMcpTap
                     pendingMcpTap = false
                     result.success(value)
-                }
-                // ---- 系统级悬浮球（McpFloatingBall / McpFloatingBallController）----
-                // showBall 返回 Boolean：true 表示球已在屏幕上，false 表示缺少
-                // 「显示在其他应用上层」权限（Android 6.0+ 必须用户手动授予）。
-                // Dart 收到 false 时应提示用户并在需要时调 requestOverlayPermission。
-                "showBall" -> {
-                    McpFloatingBallController.bind(mcpChannel!!)
-                    // endpoint 来自 Dart（如 http://127.0.0.1:8080/mcp），
-                    // 透传到球上显示端口标签；缺省空串 = 只画球不画标签。
-                    result.success(
-                        McpFloatingBallController.show(
-                            this,
-                            call.argument<String>("endpoint").orEmpty(),
-                        ),
-                    )
-                }
-                "hideBall" -> {
-                    McpFloatingBallController.hide(this)
-                    result.success(null)
-                }
-                // 只改球下方的端口标签，不动显隐（球已显示时换地址走这里）
-                "updateEndpoint" -> {
-                    McpFloatingBallController.updateEndpoint(
-                        call.argument<String>("endpoint").orEmpty(),
-                    )
-                    result.success(null)
-                }
-                // 授权页回来后 Dart 用这个探测结果决定是否自动显示球
-                "hasOverlayPermission" -> {
-                    result.success(McpFloatingBallController.hasOverlayPermission(this))
-                }
-                // 跳系统「显示在其他应用上层」设置页；返回 false 说明 ROM 没有该页面
-                "requestOverlayPermission" -> {
-                    result.success(McpFloatingBallController.requestOverlayPermission(this))
                 }
                 else -> result.notImplemented()
             }
@@ -238,21 +208,20 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        // 悬浮球挂在 WindowManager 上，不随 Activity 自动销毁；
+        // 引擎销毁后点击回调也没人接，这里一并摘掉。
+        McpFloatingBallBridge.dispose()
         // 返回键退出（双击退出 → SystemNavigator.pop → activity.finish）后，
         // FlutterActivity 会销毁 FlutterEngine，Dart 侧的 MCP HTTP 服务随之停止，
         // 但 McpForegroundService 是独立组件、不会跟着结束：它会把进程留在前台服务
         // 级别，并让通知以「MCP 服务已开启」的假状态常驻（见 docs/07 #65）。
         // isFinishing 为 true 才是真退出；配置变化导致的销毁（configChanges 已覆盖
         // 常用的那些）不走这里，避免误停正在后台服务的 MCP。
+        // 悬浮球挂在 WindowManager 上，不随 Activity 自动销毁；
+        // 引擎销毁后点击回调也没人接，这里一并摘掉。
+        McpFloatingBallBridge.dispose()
         if (isFinishing) {
             McpStatusNotification.stop(this)
-            // 真退出：连同悬浮球窗口一起撤掉。`addView` 出去的 View 归 WindowManager
-            // 而非 Activity 所有，漏掉这步会在进程残留时留下一个点不动的幽灵球。
-            McpFloatingBallController.dispose()
-        } else {
-            // 配置变化 / 系统重建：松开 Dart 回调引用，但按 Dart 的意愿保留悬浮球
-            // （保留 = 旋转屏幕后球不闪，见 McpFloatingBallController.onEngineDetached）
-            McpFloatingBallController.onEngineDetached()
         }
         super.onDestroy()
     }

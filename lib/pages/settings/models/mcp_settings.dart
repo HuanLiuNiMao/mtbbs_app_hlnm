@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mtbbs/config/app_typography.dart';
 import 'package:mtbbs/core/utils/clipboard_helper.dart';
 import 'package:mtbbs/mcp/mcp.dart';
+import 'package:mtbbs/mcp/mcp_floating_ball.dart';
 import 'package:mtbbs/mcp/tools/mcp_tool_definition.dart';
 import 'package:mtbbs/mcp/tools/mcp_tool_registry.dart';
 import 'package:mtbbs/pages/settings/mcp_help_sheet.dart';
@@ -10,6 +11,7 @@ import 'package:mtbbs/pages/settings/models/settings_model.dart';
 import 'package:mtbbs/pages/settings/widgets/dialogs.dart';
 import 'package:mtbbs/widgets/common/toast_utils.dart';
 import 'package:mtbbs/widgets/dialog/confirm_dialog.dart';
+import 'package:mtbbs/widgets/dialog/color_pick_dialog.dart';
 
 /// MCP 服务组设置项（一级设置分组）
 ///
@@ -32,7 +34,10 @@ List<SettingsModel> mcpSettings() {
       subtitle: '三步接入 Trae / Claude / Cursor，含可复制的配置片段',
       onTap: (ctx, s) => showMcpHelpSheet(ctx, c),
     ),
-    HeaderSetting(title: '服务', subtitle: '只读；默认仅监听本机 127.0.0.1（可开启局域网访问），并要求访问令牌'),
+    HeaderSetting(
+      title: '服务',
+      subtitle: '只读；默认仅监听本机 127.0.0.1（可开启局域网访问），并要求访问令牌',
+    ),
     SwitchSetting(
       title: '启用 MCP 服务',
       subtitle: '让 AI 客户端读取论坛内容与 App 信息',
@@ -114,6 +119,53 @@ List<SettingsModel> mcpSettings() {
         icon: Icons.warning_amber,
       ),
 
+    // ── 悬浮球（实现来自 Bin 的 FloatingWindowButton）──
+    HeaderSetting(
+      title: '悬浮球',
+      subtitle:
+          '常驻屏幕的 MCP 快捷入口：点一下调出快捷开关；可拖动、松手自动贴边、'
+          '闲置自动收起',
+    ),
+    SwitchSetting(
+      title: '显示悬浮球',
+      subtitle: '需要「显示在其他应用上层」权限；开启时若未授权会引导去系统设置',
+      icon: Icons.adjust,
+      value: (s) => c.floatingBallEnabled,
+      onChanged: (ctx, s, v) => _toggleFloatingBall(ctx, c, v),
+    ),
+    if (c.floatingBallEnabled) ...[
+      NormalSetting(
+        title: '悬浮球颜色',
+        icon: Icons.palette_outlined,
+        subtitle: '图标颜色按球体亮度自动取黑/白，保证任何配色下都看得清',
+        trailingBuilder: (ctx, s) => Container(
+          width: 22,
+          height: 22,
+          decoration: BoxDecoration(
+            color: c.floatingBallColor,
+            shape: BoxShape.circle,
+            border: Border.all(color: Theme.of(ctx).colorScheme.outlineVariant),
+          ),
+        ),
+        onTap: (ctx, s) async {
+          final picked = await showColorPickDialog(
+            ctx,
+            current: c.floatingBallColor,
+            title: '悬浮球颜色',
+          );
+          if (picked != null) await c.setFloatingBallColor(picked);
+        },
+      ),
+      NormalSetting(
+        title: '自动贴边时间',
+        icon: Icons.timer_outlined,
+        subtitleBuilder: (s) => c.floatingBallIdleSeconds == 0
+            ? '不自动收起'
+            : '${c.floatingBallIdleSeconds} 秒无操作后自动贴边淡化',
+        onTap: (ctx, s) => _editIdleSeconds(ctx, c),
+      ),
+    ],
+
     HeaderSetting(
       title: '跨站点与身份',
       subtitle: '站点是公开信息，跨站点默认开启；用户身份是重点，切换视角默认关闭，需手动开启',
@@ -127,7 +179,8 @@ List<SettingsModel> mcpSettings() {
     ),
     SwitchSetting(
       title: '允许切换用户视角',
-      subtitle: '默认关闭：开启后 AI 可用「account=账号名」以该站点其它已登录账号的 Cookie 只读访问，能读到该账号可见的内容',
+      subtitle:
+          '默认关闭：开启后 AI 可用「account=账号名」以该站点其它已登录账号的 Cookie 只读访问，能读到该账号可见的内容',
       icon: Icons.manage_accounts,
       value: (s) => c.allowAccountSwitch,
       onChanged: (ctx, s, v) async {
@@ -227,6 +280,91 @@ List<SettingsModel> mcpSettings() {
 }
 
 // ==================== 局部逻辑 ====================
+
+/// 开关悬浮球。
+///
+/// 开的时候可能缺「显示在其他应用上层」权限：此时**先引导授权**，用户从系统页
+/// 回来后自动再试一次显示。不做成「点了没反应」——那是这类开关最常见的坑。
+Future<void> _toggleFloatingBall(
+  BuildContext context,
+  McpServerController c,
+  bool value,
+) async {
+  if (!value) {
+    await c.setFloatingBallEnabled(false);
+    return;
+  }
+  if (!await McpFloatingBall.hasPermission()) {
+    final go = await showConfirmDialog(
+      context,
+      title: '需要悬浮窗权限',
+      message:
+          '悬浮球要显示在别的应用上面，需要系统授予「显示在其他应用上层」。\n\n'
+          '点「去授权」后请在系统页面里打开开关，然后返回本页，会自动为你开启。',
+      confirmText: '去授权',
+    );
+    if (go != true) return;
+    await McpFloatingBall.requestPermission();
+    // 从系统授权页回来后自动再试一次：不让用户手动再点一次开关。
+    // 部分 ROM 的授权页会先把本页置于后台，等回到前台再判定权限。
+    if (!context.mounted) return;
+    final granted = await _waitOverlayPermission();
+    if (!granted) {
+      if (context.mounted) showToast('还没有授予悬浮窗权限，可稍后再试');
+      return;
+    }
+    final ok2 = await c.setFloatingBallEnabled(true);
+    if (!context.mounted) return;
+    if (!ok2) {
+      showToast('悬浮球没能显示，请确认悬浮窗权限');
+      return;
+    }
+    showToast('悬浮球已开启');
+    return;
+  }
+  final ok = await c.setFloatingBallEnabled(true);
+  if (!ok) {
+    showToast('悬浮球没能显示，请确认悬浮窗权限');
+    return;
+  }
+  // 球真正出现的那一刻给一次轻反馈，让用户确认功能已生效。
+  showToast('悬浮球已开启');
+}
+
+/// 等系统授权页返回后权限生效。
+///
+/// 用户点了「去授权」会离开本页；`requestPermission` 本身是立即返回的
+/// （只负责拉起系统页面），所以这里轮询一小段时间，等 `canDrawOverlays`
+/// 变成 true 就立刻收手 —— 典型是 1~2 次就拿到，最多等约 3 秒。
+Future<bool> _waitOverlayPermission() async {
+  for (var i = 0; i < 12; i++) {
+    if (await McpFloatingBall.hasPermission()) return true;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+  }
+  return false;
+}
+
+/// 编辑「闲置多少秒后自动贴边收起」。
+///
+/// `0` 是有意义的取值（= 一直保持展开），所以这里的下界从 0 开始，
+/// 并在弹窗里把这个约定写清楚：用户看到「0」第一反应通常是「无效输入」。
+Future<void> _editIdleSeconds(
+  BuildContext context,
+  McpServerController c,
+) async {
+  await showNumberDialog(
+    context: context,
+    title: '自动贴边时间',
+    description:
+        '悬浮球多久没被操作后自动贴边并淡化。\n\n'
+        '填 0 表示不自动收起（一直保持展开状态）。',
+    initValue: c.floatingBallIdleSeconds,
+    min: 0,
+    max: McpFloatingBall.maxIdleSeconds,
+    helperText: '单位：秒；0 = 不自动收起；默认 ${McpFloatingBall.defaultIdleSeconds}',
+    onSave: c.setFloatingBallIdleSeconds,
+  );
+}
 
 IconData _groupIcon(McpToolGroup group) => switch (group) {
   McpToolGroup.appInfo => Icons.info_outline,

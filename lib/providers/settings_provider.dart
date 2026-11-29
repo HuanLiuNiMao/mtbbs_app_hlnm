@@ -95,6 +95,12 @@ class SettingsProvider extends ChangeNotifier {
   /// 开发者选项是否已解锁（关于页图标连点解锁）。解锁后关于页图标单击即进入
   bool _developerMode = false;
 
+  /// 「激进跟随更新」：开启后，本次更新新增的功能开关默认全部打开。
+  ///
+  /// 只影响「设置文档里没有该键」的项，也就是新增开关；用户已经存过值的
+  /// 旧开关永远不会被它改动。
+  bool _aggressiveFollowUpdates = false;
+
   /// 通用错峰间隔（毫秒），头像/预览等批量请求逐个放行
   int _staggerInterval = 40;
 
@@ -138,6 +144,9 @@ class SettingsProvider extends ChangeNotifier {
 
   /// 编辑器「自定义格式」列表（工具栏 customFormat 按钮弹出，可增删排序）
   List<ManagedItem> _customFormats = [];
+
+  /// 「新增自定义格式」弹窗顶部的一键预设（用户可增删改）
+  List<ManagedItem> _formatPresets = defaultFormatPresets();
 
   /// 工具栏快捷键（与 toolbarItems 分离持久化，key = item id）
   Map<String, String> _toolbarShortcuts = defaultToolbarShortcuts();
@@ -242,6 +251,18 @@ class SettingsProvider extends ChangeNotifier {
   /// 工具栏项被隐藏时，其快捷键是否仍然生效（默认开启）
   bool _toolbarShortcutWhenHidden = true;
 
+  /// 是否显示编辑器悬浮窗（默认关）
+  bool _editorFabEnabled = false;
+
+  /// 悬浮窗是否仅在内置浏览器中出现（默认关）
+  bool _editorFabBrowserOnly = false;
+
+  /// 悬浮窗边长（逻辑像素，36–72）
+  double _editorFabSize = 52;
+
+  /// 拖动结束后多少秒自动贴边（0 = 不贴边）
+  int _editorFabSnapSeconds = 3;
+
   /// 启动时自动检查更新（需构建注入更新源，且受 1 小时限流，见 UpdateService）
   bool _autoCheckUpdate = true;
 
@@ -293,6 +314,10 @@ class SettingsProvider extends ChangeNotifier {
   /// 编辑器「自定义格式」（可见项按列表顺序；工具栏 customFormat 面板读取）
   List<ManagedItem> get customFormats => List.unmodifiable(_customFormats);
 
+  /// 「新增自定义格式」弹窗的一键预设（全部，不管 visible —— 预设列表很短，
+  /// 用户在这里就是要一目了然，不做显隐筛选）。
+  List<ManagedItem> get formatPresets => List.unmodifiable(_formatPresets);
+
   String shortcut(String action) =>
       _shortcuts[action] ?? ShortcutHelper.defaults[action] ?? '';
 
@@ -319,6 +344,42 @@ class SettingsProvider extends ChangeNotifier {
 
   Future<void> setEditorStartupCheck(bool value) async {
     _editorStartupCheck = value;
+    await _persistApp();
+    notifyListeners();
+  }
+
+  /// 开关编辑器悬浮窗。
+  ///
+  /// 关掉时不清除其它三个子设置（大小 / 秒数 / 仅浏览器），
+  /// 下次重新打开时用户不用重新配一遍。
+  Future<void> setEditorFabEnabled(bool value) async {
+    _editorFabEnabled = value;
+    await _persistApp();
+    notifyListeners();
+  }
+
+  /// 悬浮窗是否仅限内置浏览器使用
+  Future<void> setEditorFabBrowserOnly(bool value) async {
+    _editorFabBrowserOnly = value;
+    await _persistApp();
+    notifyListeners();
+  }
+
+  /// 设置悬浮窗边长（逻辑像素）。
+  ///
+  /// 这里也要钳一次：调用方不一定是滑杆，以后可能有别的入口。
+  Future<void> setEditorFabSize(double value) async {
+    _editorFabSize = value.clamp(
+      EditorSettings.minEditorFabSize,
+      EditorSettings.maxEditorFabSize,
+    );
+    await _persistApp();
+    notifyListeners();
+  }
+
+  /// 设置自动贴边秒数（0 = 不贴边，上限 30）
+  Future<void> setEditorFabSnapSeconds(int value) async {
+    _editorFabSnapSeconds = value.clamp(0, 30);
     await _persistApp();
     notifyListeners();
   }
