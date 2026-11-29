@@ -10,17 +10,17 @@ import 'package:mtbbs/api/home/credit/export.dart' as credit_api;
 import 'package:mtbbs/services/api_service.dart';
 import 'package:mtbbs/services/thread_cache_service.dart';
 import 'package:mtbbs/models/managed_item.dart';
-import 'package:mtbbs/core/app/site_store.dart';
-import 'package:mtbbs/core/app/session_registry.dart';
-import 'package:mtbbs/core/app/app_data_files.dart';
-import 'package:mtbbs/core/app/avatar_url.dart';
-import 'package:mtbbs/core/app/avatar_redirect_store.dart';
-import 'package:mtbbs/core/app/default_config.dart';
-import 'package:mtbbs/core/app/stagger_queue.dart' as stagger_queue;
-import 'package:mtbbs/core/parser/bbcode2html.dart';
+import 'package:mtbbs/core/app/site/site_store.dart';
+import 'package:mtbbs/core/app/site/session_registry.dart';
+import 'package:mtbbs/core/app/assets/avatar_url.dart';
+import 'package:mtbbs/core/app/assets/avatar_redirect_store.dart';
+import 'package:mtbbs/core/app/runtime/default_config.dart';
+import 'package:mtbbs/core/app/runtime/stagger_queue.dart' as stagger_queue;
+import 'package:mtbbs/core/parser/bbcode2html/bbcode2html.dart';
 import 'package:mtbbs/core/settings/settings_repository.dart';
 import 'package:mtbbs/core/utils/cache_utils.dart';
-import 'package:mtbbs/core/utils/database_helper.dart';
+import 'package:mtbbs/core/utils/db/database_helper.dart';
+import 'package:mtbbs/core/app/app_data_files.dart';
 import 'package:mtbbs/core/utils/content_filter.dart';
 import 'package:mtbbs/core/utils/frequent_order.dart';
 import 'package:mtbbs/models/backup/backup_item.dart';
@@ -73,6 +73,9 @@ class SettingsProvider extends ChangeNotifier {
 
   /// 楼层内评分区最多显示条数；0 = 不限制
   int _ratingMaxRows = 10;
+
+  /// 宽屏帖子页默认上下布局（false = 左右：主帖在左、评论在右）
+  bool _threadWideVertical = false;
 
   /// 消息未读标记样式（隐藏 / 红点 / 数字）
   NoticeBadgeMode _noticeBadgeMode = NoticeBadgeMode.number;
@@ -301,6 +304,9 @@ class SettingsProvider extends ChangeNotifier {
 
   /// 楼层内评分区最多显示条数；0 = 不限制
   int get ratingMaxRows => _ratingMaxRows;
+
+  /// 宽屏帖子页默认上下布局（false = 左右）；帖子页顶栏切换只临时生效
+  bool get threadWideVertical => _threadWideVertical;
 
   Set<String> get disabledBbcodeTags => Set.unmodifiable(_disabledBbcodeTags);
   bool get autoDetectUrls => _autoDetectUrls;

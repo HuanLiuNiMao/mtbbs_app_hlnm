@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mtbbs/config/notice_config.dart';
-import 'package:mtbbs/pages/settings/bbcode_dialog.dart';
+import 'package:mtbbs/pages/settings/editor/bbcode_dialog.dart';
 import 'package:mtbbs/pages/settings/models/settings_model.dart';
 import 'package:mtbbs/pages/settings/widgets/dialogs.dart';
 // 直接导入：扩展方法（noticeBadgeMode 等 accessor/setter）只在**直接**导入的库里可见
@@ -24,6 +24,14 @@ List<SettingsModel> contentSettings() => [
       helperText: '默认 16px',
       onSave: (v) => s.setFontSize(v.toDouble()),
     ),
+  ),
+  SwitchSetting(
+    title: '宽屏帖子页上下布局',
+    subtitle: '开启后主帖在上、评论在下；关闭为左右（主帖在左、评论在右）。'
+        '帖子页顶栏按钮的切换仅临时生效，不改此设置',
+    icon: Icons.view_agenda_outlined,
+    value: (s) => s.threadWideVertical,
+    onChanged: (ctx, s, v) => s.setThreadWideVertical(v),
   ),
   NormalSetting(
     title: '代码块最大行数',

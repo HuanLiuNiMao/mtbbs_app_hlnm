@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:mtbbs/config/notice_config.dart';
 import 'package:mtbbs/config/toolbar_config.dart';
-import 'package:mtbbs/core/app/avatar_url.dart';
-import 'package:mtbbs/core/app/default_config.dart';
+import 'package:mtbbs/core/app/assets/avatar_url.dart';
+import 'package:mtbbs/core/app/runtime/default_config.dart';
 import 'package:mtbbs/core/utils/shortcut_helper.dart';
 import 'package:mtbbs/models/managed_item.dart';
 import 'package:mtbbs/models/settings/settings_defaults.dart';
@@ -316,12 +316,16 @@ class ReadingSettings {
   final bool autoDetectUrls;
   final Set<String> disabledBbcodeTags;
 
+  /// 宽屏帖子页默认上下布局（false = 左右：主帖在左、评论在右）
+  final bool threadWideVertical;
+
   const ReadingSettings({
     required this.fontSize,
     required this.codeBlockMaxLines,
     required this.ratingMaxRows,
     required this.autoDetectUrls,
     required this.disabledBbcodeTags,
+    required this.threadWideVertical,
   });
 
   factory ReadingSettings.defaults() => const ReadingSettings(
@@ -330,6 +334,7 @@ class ReadingSettings {
     ratingMaxRows: 10,
     autoDetectUrls: true,
     disabledBbcodeTags: {},
+    threadWideVertical: false,
   );
 
   Map<String, dynamic> toMap() => {
@@ -338,6 +343,7 @@ class ReadingSettings {
     'ratingMaxRows': ratingMaxRows,
     'autoDetectUrls': autoDetectUrls,
     'disabledBbcodeTags': disabledBbcodeTags.toList(),
+    'threadWideVertical': threadWideVertical,
   };
 
   factory ReadingSettings.fromMap(
@@ -360,6 +366,8 @@ class ReadingSettings {
       disabledBbcodeTags: tags is List
           ? tags.map((e) => e.toString()).toSet()
           : d.disabledBbcodeTags,
+      threadWideVertical:
+          map['threadWideVertical'] as bool? ?? d.threadWideVertical,
     );
   }
 }

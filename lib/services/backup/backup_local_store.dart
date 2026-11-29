@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:mtbbs/core/app/app_paths.dart';
+import 'package:mtbbs/core/app/runtime/app_paths.dart';
 import 'package:mtbbs/core/utils/logger.dart';
 import 'package:path/path.dart' as p;
 

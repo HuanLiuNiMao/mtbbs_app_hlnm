@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mtbbs/core/app/app_data_files.dart';
 import 'package:mtbbs/pages/settings/models/settings_model.dart';
-import 'package:mtbbs/pages/settings/mt_image_manage_sheet.dart';
+import 'package:mtbbs/pages/settings/content/mt_image_manage_sheet.dart';
 import 'package:mtbbs/pages/settings/widgets/dialogs.dart';
 import 'package:mtbbs/providers/history_provider.dart';
 import 'package:mtbbs/providers/settings_provider.dart';

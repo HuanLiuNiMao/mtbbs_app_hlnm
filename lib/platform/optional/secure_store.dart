@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:mtbbs/core/app/app_capabilities.dart';
+import 'package:mtbbs/core/app/runtime/app_capabilities.dart';
 import 'package:mtbbs/core/utils/logger.dart';
 
 /// 凭据存储方式。

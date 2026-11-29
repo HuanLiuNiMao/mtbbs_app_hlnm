@@ -7,12 +7,12 @@ import 'package:provider/provider.dart';
 import 'package:html/parser.dart' as htmlParser;
 import 'package:dio/dio.dart';
 import 'package:mtbbs/widgets/common/page_actions.dart';
-import 'package:mtbbs/core/app/site_session.dart';
-import 'package:mtbbs/core/app/site_scope.dart';
-import 'package:mtbbs/core/app/session_registry.dart';
-import 'package:mtbbs/core/app/app_orchestrator.dart';
-import 'package:mtbbs/core/app/site_store.dart';
-import 'package:mtbbs/core/app/emoji_loader.dart';
+import 'package:mtbbs/core/app/site/site_session.dart';
+import 'package:mtbbs/core/app/site/site_scope.dart';
+import 'package:mtbbs/core/app/site/session_registry.dart';
+import 'package:mtbbs/core/app/runtime/app_orchestrator.dart';
+import 'package:mtbbs/core/app/site/site_store.dart';
+import 'package:mtbbs/core/app/assets/emoji_loader.dart';
 import 'package:mtbbs/widgets/layout/page_error_widget.dart';
 import 'package:mtbbs/widgets/thread/thread_post_card.dart';
 import 'package:mtbbs/widgets/thread/post_source_sheet.dart';
@@ -48,14 +48,14 @@ import 'package:mtbbs/providers/read_later_provider.dart';
 import 'package:mtbbs/models/read_later_item.dart';
 import 'package:mtbbs/providers/settings_provider.dart';
 import 'package:mtbbs/auth/providers/auth_provider.dart';
-import 'package:mtbbs/core/utils/screen_size_ext.dart';
+import 'package:mtbbs/core/utils/ui/screen_size_ext.dart';
 import 'package:mtbbs/pages/thread/thread_view_comment_section.dart';
 import 'package:mtbbs/pages/thread/thread_view_main_post.dart';
 import 'package:mtbbs/pages/thread/thread_favorite_note_dialog.dart';
 import 'package:mtbbs/pages/thread/thread_share_page.dart';
 import 'package:mtbbs/services/thread_cache_service.dart';
 import 'package:mtbbs/models/thread_snapshot.dart';
-import 'package:mtbbs/core/utils/formatters.dart';
+import 'package:mtbbs/core/utils/format/formatters.dart';
 
 part 'thread_view_actions.dart';
 part 'thread_view_cache.dart';
@@ -71,7 +71,8 @@ class _CollapseMiniEditorIntent extends Intent {
 
 /// 帖子浏览页（渲染 BBCode）
 ///
-/// 宽屏（> 600px）时评论显示在右侧，窄屏时显示在底部。
+/// 宽屏（> 600px）默认「左主帖 / 右评论」，可通过顶栏按钮切换为「上主帖 /
+/// 下评论」；窄屏固定上下。
 ///
 /// 参数组合：
 /// - 只有 [tid]：显示帖子标题 + 主帖占位 + 第 1 页评论。
@@ -174,6 +175,10 @@ class _ThreadViewPageState extends State<ThreadViewPage> {
   /// 「The Scrollbar's ScrollController has no ScrollPosition attached」断言。
   final ScrollController _commentScrollController = ScrollController();
   final GlobalKey _commentAnchorKey = GlobalKey();
+
+  /// 宽屏布局方向的临时切换：null = 跟随设置项（默认左右），
+  /// 非 null = 本页内临时覆盖（不写回设置，见 [SettingsProvider.threadWideVertical]）。
+  bool? _wideVerticalOverride;
 
   // ---- pid 定位 ----
   final Map<String, GlobalKey> _postKeys = {};
@@ -299,6 +304,23 @@ class _ThreadViewPageState extends State<ThreadViewPage> {
     if (mounted) setState(fn);
   }
 
+  /// 切换宽屏布局方向（左右 ↔ 上下），**只在本页内临时生效**，不写回设置。
+  /// 尽量保留主帖滚动位置。
+  ///
+  /// 两种布局互斥、共用同一个 [_scrollController]（docs/07 #89）；切换会重建
+  /// 滚动视图，新 position 从 0 开始，这里在下一帧跳回原偏移量（越界则钳到
+  /// 新布局的最大滚动范围）。
+  void _toggleWideLayout(bool current) {
+    final offset = _scrollController.hasClients ? _scrollController.offset : 0.0;
+    setState(() => _wideVerticalOverride = !current);
+    if (offset <= 0) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final max = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(offset > max ? max : offset);
+    });
+  }
+
 
   // ==================== Build ====================
 
@@ -311,7 +333,12 @@ class _ThreadViewPageState extends State<ThreadViewPage> {
     final size = MediaQuery.sizeOf(context);
     // 双栏布局判定统一走 isWide（横屏且足够宽），与全项目语义一致
     final isWide = size.isWide;
-    final isNarrow = !isWide;
+    // 宽屏布局方向：设置项给默认值，页面内切换只临时覆盖
+    final wideVertical =
+        _wideVerticalOverride ??
+        context.select<SettingsProvider, bool>((s) => s.threadWideVertical);
+    // 是否上下排布（窄屏天然上下；宽屏由设置/临时切换决定）
+    final isVertical = !isWide || wideVertical;
     final page = Scaffold(
       appBar: AppBar(
         title: GestureDetector(
@@ -326,13 +353,24 @@ class _ThreadViewPageState extends State<ThreadViewPage> {
         surfaceTintColor: cs.surface,
         actions: [
           if (!_isCacheMode &&
-              isNarrow &&
+              isVertical &&
               _data != null &&
               _commentPages.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.forum_outlined, size: 20),
               tooltip: '滚动到评论区',
               onPressed: _scrollToComments,
+            ),
+          // 宽屏布局方向切换：左右（主帖 | 评论）↔ 上下（主帖 / 评论）
+          // 仅本页临时生效，不改设置项
+          if (isWide)
+            IconButton(
+              icon: Icon(
+                wideVertical ? Icons.swap_horiz : Icons.swap_vert,
+                size: 20,
+              ),
+              tooltip: wideVertical ? '切换为左右布局' : '切换为上下布局',
+              onPressed: () => _toggleWideLayout(wideVertical),
             ),
           // 全局禁用样式 toggle（刷新按钮左侧）。
           // 激活态用 primary（切换生效），不用 error（非错误语义）
@@ -549,7 +587,7 @@ class _ThreadViewPageState extends State<ThreadViewPage> {
                     ],
                   );
                 if (_data == null) return const EmptyView(text: '暂无数据');
-                if (isWide) {
+                if (!isVertical) {
                   return _isCacheMode
                       ? Column(
                           children: [

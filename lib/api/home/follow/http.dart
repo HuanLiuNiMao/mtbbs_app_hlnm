@@ -1,6 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:mtbbs/config/site_config.dart';
-import 'package:mtbbs/core/app/site_store.dart';
+import 'package:mtbbs/core/app/site/site_store.dart';
 
 /// 关注/粉丝列表 HTTP 请求 — 基于 Dio
 ///
