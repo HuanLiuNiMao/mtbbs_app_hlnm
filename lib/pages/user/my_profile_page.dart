@@ -7,12 +7,12 @@ import 'package:mtbbs/mcp/mcp.dart';
 import 'package:mtbbs/providers/settings_provider.dart';
 import 'package:mtbbs/widgets/common/toast_utils.dart';
 import 'package:mtbbs/widgets/common/user_avatar.dart';
-import 'package:mtbbs/pages/settings/site_management.dart';
-import 'package:mtbbs/pages/settings/user_management_dialog.dart';
+import 'package:mtbbs/pages/settings/site/site_management.dart';
+import 'package:mtbbs/pages/settings/site/user_management_dialog.dart';
 import 'package:mtbbs/pages/settings/widgets/dialogs.dart';
 import 'package:mtbbs/pages/user/user_uid_picker_dialog.dart';
-import 'package:mtbbs/core/app/site_scope.dart';
-import 'package:mtbbs/core/app/app_page_gate.dart';
+import 'package:mtbbs/core/app/site/site_scope.dart';
+import 'package:mtbbs/core/app/nav/app_page_gate.dart';
 
 /// 我的页面
 class ProfilePage extends StatelessWidget {

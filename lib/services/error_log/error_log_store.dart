@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:mtbbs/core/app/app_paths.dart';
+import 'package:mtbbs/core/app/runtime/app_paths.dart';
 import 'package:mtbbs/core/utils/logger.dart';
 import 'package:mtbbs/services/error_log/error_log_entry.dart';
 

@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mtbbs/core/app/app_page_gate.dart';
-import 'package:mtbbs/core/app/session_registry.dart';
-import 'package:mtbbs/core/app/site_scope.dart';
-import 'package:mtbbs/core/app/site_store.dart';
+import 'package:mtbbs/core/app/nav/app_page_gate.dart';
+import 'package:mtbbs/core/app/site/session_registry.dart';
+import 'package:mtbbs/core/app/site/site_scope.dart';
+import 'package:mtbbs/core/app/site/site_store.dart';
 import 'package:mtbbs/core/settings/settings_repository.dart';
 
 /// 「匿名访问」的 URL 约定：`anon=1`。

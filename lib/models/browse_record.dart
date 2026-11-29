@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:mtbbs/core/utils/uid_util.dart';
+import 'package:mtbbs/core/utils/format/uid_util.dart';
 
 /// 浏览记录
 ///

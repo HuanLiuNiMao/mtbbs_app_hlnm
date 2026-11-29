@@ -6,7 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
-import 'package:mtbbs/core/app/app_paths.dart';
+import 'package:mtbbs/core/app/runtime/app_paths.dart';
 import 'package:mtbbs/core/utils/clipboard_helper.dart';
 import 'package:mtbbs/models/backup/backup_item.dart';
 import 'package:mtbbs/models/settings/backup_settings.dart';

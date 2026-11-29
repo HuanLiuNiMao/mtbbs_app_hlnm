@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:mtbbs/core/utils/database_helper.dart';
+import 'package:mtbbs/core/utils/db/database_helper.dart';
 import 'package:mtbbs/core/utils/logger.dart';
 import 'package:mtbbs/mcp/mcp_server_controller.dart';
 import 'package:mtbbs/models/browse_record.dart';

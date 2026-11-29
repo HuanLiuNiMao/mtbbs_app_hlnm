@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mtbbs/core/utils/clipboard_helper.dart';
-import 'package:mtbbs/core/utils/url_router.dart';
+import 'package:mtbbs/core/utils/url/url_router.dart';
 import 'package:mtbbs/models/credits.dart';
 import 'package:mtbbs/widgets/common/toast_utils.dart';
 import 'package:mtbbs/widgets/common/user_avatar.dart';
