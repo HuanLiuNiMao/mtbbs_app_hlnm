@@ -29,6 +29,8 @@ class McpStatusNotice {
       Platform.isAndroid || Platform.operatingSystem == 'ohos';
 
   static VoidCallback? _onTap;
+  static VoidCallback? _onBallTap;
+  static VoidCallback? _onBallDismissed;
 
   /// 注册"用户点开了常驻通知"的回调，并补取冷启动时暂存的那一次点击。
   ///
@@ -38,11 +40,24 @@ class McpStatusNotice {
   ///
   /// 补取刻意等**首帧之后**再做：冷启动时根 Navigator 尚未挂载，
   /// 那时弹窗会因为没有 Overlay 而静默失败（见 `showMcpQuickDialog`）。
-  static Future<void> init({required VoidCallback onNotificationTap}) async {
+  static Future<void> init({
+    required VoidCallback onNotificationTap,
+    VoidCallback? onBallTap,
+    VoidCallback? onBallDismissed,
+  }) async {
     if (!_supported) return;
     _onTap = onNotificationTap;
+    _onBallTap = onBallTap;
+    _onBallDismissed = onBallDismissed;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onNotificationTap') _onTap?.call();
+      switch (call.method) {
+        case 'onNotificationTap':
+          _onTap?.call();
+        case 'onBallTap':
+          _onBallTap?.call();
+        case 'onBallDismissed':
+          _onBallDismissed?.call();
+      }
     });
     // 注意：这里到 addPostFrameCallback 之间不能有 await——
     // 必须在调用方（main）交出事件循环前完成注册，才能挂上首帧回调

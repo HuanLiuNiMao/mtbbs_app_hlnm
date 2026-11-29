@@ -274,23 +274,7 @@ void main() async {
   // - 长按球 → 只关球，**不停服务**（是否继续跑由用户决定，
   //   见 McpFloatingBallBridge 的 onLongClick 转发）
   unawaited(
-    McpStatusNotice.init(
-      onNotificationTap: showMcpQuickDialog,
-      onBallTap: showMcpQuickDialog,
-      // 长按关球 = 用户表示"不要再挂了"。只隐藏球会让设置页的开关
-      // 永远停在"已开启"，所以这里顺手把 MCP 开关置 false（连带停服务）。
-      // 注意：不停服务的话球消失会让人以为 MCP 已经不在了，而实际端口
-      // 还开着 —— 这是更严重的状态不一致，所以走 setEnabled(false)。
-      onBallDismissed: () {
-        AppLogger.i('MCP', '用户长按关闭了悬浮球，同步关闭 MCP 开关');
-        unawaited(
-          McpServerController.instance.setEnabled(false).then<void>(
-            (_) {},
-            onError: (Object e) => AppLogger.w('MCP', '关闭 MCP 失败: $e'),
-          ),
-        );
-      },
-    ),
+    McpStatusNotice.init(onNotificationTap: showMcpQuickDialog),
   );
 
   // Android：悬浮球授权回来后自动补显示。
@@ -311,7 +295,20 @@ void main() async {
   unawaited(AppShortcuts.install());
   // Android / 鸿蒙：MCP 悬浮球（实现来自 Bin 的 FloatingWindowButton）。
   // 点球等价于点常驻通知 —— 都只是弹同一个「MCP 快捷开关」。
-  McpFloatingBall.init(onTap: showMcpQuickDialog);
+  McpFloatingBall.init(
+    onTap: showMcpQuickDialog,
+    // 长按关球 = 用户表示"不要再挂了"：只隐藏球会让设置页开关永远停在
+    // "已开启"，所以这里顺手把 MCP 开关置 false（连带停服务）。
+    onDismissed: () {
+      AppLogger.i('MCP', '用户长按关闭了悬浮球，同步关闭 MCP 开关');
+      unawaited(
+        McpServerController.instance.setEnabled(false).then<void>(
+          (_) {},
+          onError: (Object e) => AppLogger.w('MCP', '关闭 MCP 失败: $e'),
+        ),
+      );
+    },
+  );
   // 上次开着就恢复（首帧后，避免与启动动画抢主线程；无权限会自动回写开关）
   WidgetsBinding.instance.addPostFrameCallback(
     (_) => unawaited(McpServerController.instance.restoreFloatingBall()),

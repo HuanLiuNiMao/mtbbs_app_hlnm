@@ -365,6 +365,11 @@ class McpFloatingBall private constructor(
                 startX = params.x
                 startY = params.y
                 dragging = false
+                longPressFired = false
+                removeCallbacks(longPressRunnable)
+                if (!expandOnlyTouch && onBallLongClick != null) {
+                    postDelayed(longPressRunnable, longPressTimeoutMs)
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -373,6 +378,7 @@ class McpFloatingBall private constructor(
                 if (!dragging && dx * dx + dy * dy > touchSlopSquare) {
                     dragging = true
                     isPressed = false
+                    removeCallbacks(longPressRunnable)
                     expand()
                 }
                 if (dragging) {
@@ -395,8 +401,11 @@ class McpFloatingBall private constructor(
                         adjustToEdge(0f, 0f)
                     }
                 } else {
+                    removeCallbacks(longPressRunnable)
                     scheduleShrink()
-                    if (event.actionMasked == MotionEvent.ACTION_UP && !expandOnlyTouch) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP &&
+                        !expandOnlyTouch && !longPressFired
+                    ) {
                         performClick()
                     }
                 }
@@ -419,6 +428,19 @@ class McpFloatingBall private constructor(
 
     /** 点击回调由 [McpFloatingBallBridge] 注入（点球 = 打开 MCP 快捷面板）。 */
     var onBallClick: (() -> Unit)? = null
+
+    /** 长按回调（长按关球）。由 McpFloatingBallBridge 注入。 */
+    var onBallLongClick: (() -> Unit)? = null
+
+    private val longPressTimeoutMs = ViewConfiguration.getLongPressTimeout().toLong()
+    private var longPressFired = false
+    private val longPressRunnable = Runnable {
+        val cb = onBallLongClick
+        if (cb != null && isPressed && !dragging) {
+            longPressFired = true
+            cb.invoke()
+        }
+    }
 
     override fun performClick(): Boolean {
         super.performClick()

@@ -35,16 +35,23 @@ class McpFloatingBall {
       Platform.isAndroid || Platform.operatingSystem == 'ohos';
 
   static VoidCallback? _onTap;
+  static VoidCallback? _onBallDismissed;
 
   /// 订阅「用户点了悬浮球」，并把原生侧的点击转给 [onTap]。
   ///
   /// 只需要注册一次（`main.dart` 启动时）。原生在球被点击时直接回调，
   /// 不存在冷启动暂存问题：球本身就不可能在 App 未启动时存在。
-  static void init({required VoidCallback onTap}) {
+  static void init({required VoidCallback onTap, VoidCallback? onDismissed}) {
     if (!_supported) return;
     _onTap = onTap;
+    _onBallDismissed = onDismissed;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onClick') _onTap?.call();
+      switch (call.method) {
+        case 'onClick':
+          _onTap?.call();
+        case 'onBallDismissed':
+          _onBallDismissed?.call();
+      }
     });
   }
 
