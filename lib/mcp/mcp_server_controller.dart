@@ -274,9 +274,29 @@ class McpServerController extends ChangeNotifier {
     notifyListeners();
     if (value) {
       await start();
+      // 开启 MCP → 若用户上次开着悬浮球，把它恢复出来。
+      // 弹窗里的开关与「我的」页一键开关都走这里，因此两处行为一致。
+      if (_ballEnabled) await _showBallIfPossible();
     } else {
+      // 停止 MCP → 悬浮球自动收起（不改用户的开关开关），
+      // 下次开启 MCP 时自动回来。球代表「MCP 正在运行」，
+      // 服务停了还挂着一个点不通的球只会让人以为还在跑。
       await stop();
+      await McpFloatingBall.hide();
     }
+  }
+
+  /// 尽力把球挂上去（无权限 / 没开就什么都不做）。
+  ///
+  /// 与 [restoreFloatingBall] 区别：不回写开关、不报错，用于「服务刚开启」这种
+  /// 已有其他反馈渠道的场景。
+  Future<void> _showBallIfPossible() async {
+    if (!await McpFloatingBall.hasPermission()) return;
+    if (await McpFloatingBall.isShowing()) return;
+    await McpFloatingBall.show(
+      color: floatingBallColor,
+      idleSeconds: _ballIdleSeconds,
+    );
   }
 
   Future<void> start() async {

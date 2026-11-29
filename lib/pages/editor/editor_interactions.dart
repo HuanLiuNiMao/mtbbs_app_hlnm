@@ -142,6 +142,7 @@ void _dispatchToolbarAction(
     case ToolbarAction.mdImport:
       hooks.onMdImport?.call();
     case ToolbarAction.customFormat:
+      // 只有一个自定义格式时，面板会直接套用上屏、不弹列表（见 showCustomFormatPicker）。
       showCustomFormatPicker(context, ctl, hooks.focus);
     case ToolbarAction.quickReply:
       hooks.onQuickReply?.call();
