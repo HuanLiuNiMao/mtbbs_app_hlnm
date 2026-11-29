@@ -1,141 +1,7 @@
 part of 'about_page.dart';
 
-/// 页面视图 —— 头部、作者卡片、链接/数据管理/版本分组与鸣谢列表。
+/// 页面视图 —— 头部、作者卡片、链接/数据管理/版本分组与各类瓦片。
 extension on _AboutPageState {
-  Widget _buildPage(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final settings = context.watch<SettingsProvider>();
-    // 切换站点后作者身份（UID/所属站点）会变，重新读该站点的资料
-    if (_authorLoadedHost != AboutPage.authorSiteHost) {
-      _author = null;
-      _loadAuthor();
-    }
-    final hash = BuildConfig.commitHash;
-    final shortHash = hash.length > 7 ? hash.substring(0, 7) : hash;
-    // 未注入时 buildTime 为 0，显示占位而非 1970
-    final buildTime = BuildConfig.buildTime > 0
-        ? formatDateTimeFull(
-            DateTime.fromMillisecondsSinceEpoch(
-              BuildConfig.buildTime * 1000,
-              isUtc: true,
-            ).toLocal(),
-          )
-        : 'N/A';
-
-    return Scaffold(
-      appBar: widget.showAppBar
-          ? AppBar(title: const Text('关于'), centerTitle: true)
-          : null,
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-        children: [
-          _header(cs),
-
-          _sectionTitle('作者'),
-          _authorCard(cs),
-
-          _sectionTitle('相关链接'),
-          _card([
-            _linkTile(
-              icon: Icons.article_outlined,
-              title: '应用介绍',
-              subtitle: '《使用 Flutter 开发的 MT 论坛 app》',
-              onTap: () => _openLink(AboutPage.introUrl),
-            ),
-            const Divider(height: 1, indent: 56),
-            _linkTile(
-              icon: Icons.code,
-              title: 'GitHub 仓库',
-              subtitle: AboutPage.repoUrl,
-              onTap: () => _openLink(AboutPage.repoUrl),
-              trailing: IconButton(
-                icon: const Icon(Icons.copy, size: 18),
-                tooltip: '复制地址',
-                onPressed: () async {
-                  final ok = await ClipboardHelper.write(AboutPage.repoUrl);
-                  if (context.mounted) {
-                    showToast(
-                      ok ? '仓库地址已复制' : '复制到剪切板失败',
-                      duration: const Duration(seconds: 1),
-                    );
-                  }
-                },
-              ),
-            ),
-            const Divider(height: 1, indent: 56),
-            _linkTile(
-              icon: Icons.description_outlined,
-              title: '开源许可',
-              subtitle: 'GPL-3.0，二改须开源并注明原作者',
-              onTap: () => showLicensePage(
-                context: context,
-                applicationName: 'MTBBS',
-                applicationVersion: BuildConfig.versionName,
-                applicationLegalese: '© MTBBS contributors',
-              ),
-            ),
-          ]),
-
-          _sectionTitle('数据管理'),
-          _card([
-            _linkTile(
-              icon: Icons.save_outlined,
-              title: '导出设置',
-              subtitle: '应用设置 + 各站点设置（不含缓存）',
-              onTap: _exportSettings,
-            ),
-            const Divider(height: 1, indent: 56),
-            _linkTile(
-              icon: Icons.settings_backup_restore_outlined,
-              title: '导入设置',
-              subtitle: '覆盖应用设置与各站点设置',
-              onTap: _importSettings,
-            ),
-            const Divider(height: 1, indent: 56),
-            _linkTile(
-              icon: Icons.cookie_outlined,
-              title: '导出账号 Cookie',
-              subtitle: '各站点账号列表与 Cookie（可跨设备恢复登录）',
-              onTap: _exportCookies,
-            ),
-            const Divider(height: 1, indent: 56),
-            _linkTile(
-              icon: Icons.file_download_outlined,
-              title: '导入账号 Cookie',
-              subtitle: '覆盖各站点账号的 Cookie',
-              onTap: _importCookies,
-            ),
-          ]),
-
-          _sectionTitle('版本信息'),
-          _card([
-            _infoTile('当前版本', BuildConfig.versionName),
-            // 最新版本来自检测更新：有值即表示检测成功（失败保持原样）
-            _latestVersionTile(),
-            _infoTile('构建号', '${BuildConfig.versionCode}'),
-            _infoTile('构建提交', shortHash),
-            _infoTile('构建时间', buildTime),
-            // 更新相关项来自 aboutPageSettings() —— 与设置搜索的索引**同一份数据源**：
-            // 新增/改文案只动一处，不会再出现「页面里有、搜索却搜不到」（见 docs/07 #51）
-            for (final item in aboutPageSettings()) ...[
-              const Divider(height: 1, indent: 16),
-              item.build(context, settings),
-            ],
-          ]),
-
-          FutureBuilder<List<SpecialThanks>>(
-            future: _thanks,
-            builder: (context, snapshot) {
-              final entries = snapshot.data ?? const <SpecialThanks>[];
-              if (entries.isEmpty) return const SizedBox.shrink();
-              return _thanksSection(cs, entries);
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
   /// 顶部应用标识
   Widget _header(ColorScheme cs) {
     return Padding(
@@ -178,180 +44,54 @@ extension on _AboutPageState {
       ),
     );
   }
-
-  /// 作者卡片：头像 + 昵称 + 等级，点击进入论坛个人空间
+  /// 作者卡片：维护者（二改作者）在左、上游原作者在右，各自点击进入个人空间
   ///
-  /// 资料来自 `_author`（按 UID 动态获取并持久化）；未取到时只显示头像与占位。
+  /// 资料来自 [_author] / [_maintainer]（按 UID 动态获取并持久化）；
+  /// 未取到时只显示头像与占位。
   Widget _authorCard(ColorScheme cs) {
-    final nickname = _author?.nickname ?? '';
-    final level = _authorLevelText;
-    final signature = _authorSignatureText;
     return Card(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => _openLink(_authorSpaceUrl),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              UserAvatar(
-                uid: AboutPage.authorUid,
-                nickname: nickname,
-                radius: 28,
-                siteHost: AboutPage.authorSiteHost,
-                tapAction: AvatarTapAction.none,
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            nickname.isEmpty ? '—' : nickname,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (level.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.secondaryContainer,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              level,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: cs.onSecondaryContainer,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    _siteBadge(cs, AboutPage.authorSiteHost),
-                    if (signature.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        signature,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Icon(Icons.chevron_right, color: cs.outline),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 特别鸣谢：左侧头像 + 用户名，右侧上标题下备注，整行点击打开链接
-  Widget _thanksSection(ColorScheme cs, List<SpecialThanks> entries) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _sectionTitle('特别鸣谢'),
-        _card([
-          for (var i = 0; i < entries.length; i++) ...[
-            if (i > 0) const Divider(height: 1, indent: 68),
-            _thanksTile(cs, entries[i]),
-          ],
-        ]),
-      ],
-    );
-  }
-
-  Widget _thanksTile(ColorScheme cs, SpecialThanks entry) {
-    return InkWell(
-      onTap: () => _openLink(entry.url),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         child: Row(
           children: [
-            // 左侧：头像（点击整行时冒泡到 InkWell，故头像自身不接管点击）
-            UserAvatar(
-              uid: entry.uid,
-              nickname: entry.username,
-              radius: 20,
-              siteHost: entry.siteHost,
-              tapAction: AvatarTapAction.none,
-            ),
-            const SizedBox(width: 12),
-            // 左侧：用户名 + 所属站点标识
+            // 本 fork 维护者（二改作者）：头像 + 昵称 + 等级 + 签名（固定 MT 论坛）
             Expanded(
-              flex: 3,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    entry.username,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  _siteBadge(cs, entry.siteHost),
-                ],
+              child: _personBlock(
+                cs,
+                uid: AboutPage.maintainerUid,
+                nickname: _maintainer?.nickname.isNotEmpty == true
+                    ? _maintainer!.nickname
+                    : AboutPage.maintainerName,
+                level: _maintainerLevelText,
+                role: '二改作者',
+                signature: _maintainerSignatureText,
+                siteHost: SpecialThanks.defaultSiteHost,
+                onTap: () => _openLink(AboutPage.maintainerSpaceUrl),
               ),
             ),
-            const SizedBox(width: 12),
-            // 右侧：上标题、下备注
+            // 竖分隔线，两个头像视觉上"并排"但不粘连
+            Container(
+              width: 1,
+              height: 88,
+              color: cs.outlineVariant,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+            // 上游原作者：头像 + 昵称 + 等级 + 签名
             Expanded(
-              flex: 4,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    entry.title,
-                    maxLines: 2,
-                    textAlign: TextAlign.end,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13, color: cs.onSurface),
-                  ),
-                  if (entry.note.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      entry.note,
-                      maxLines: 2,
-                      textAlign: TextAlign.end,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ],
+              child: _personBlock(
+                cs,
+                uid: AboutPage.authorUid,
+                nickname: AboutPage.displayNameForAuthor(
+                  AboutPage.authorUid,
+                  _author?.nickname ?? '',
+                ),
+                level: _authorLevelText,
+                role: '上游作者',
+                signature: _authorSignatureText,
+                siteHost: AboutPage.authorSiteHost,
+                onTap: () => _openLink(_authorSpaceUrl),
               ),
             ),
           ],
@@ -360,6 +100,107 @@ extension on _AboutPageState {
     );
   }
 
+  /// 维护者等级文本（与原作者同规则，资料缺失时为空）
+  String get _maintainerLevelText {
+    final a = _maintainer;
+    if (a == null) return '';
+    final parts = [
+      a.level,
+      a.customTitle,
+    ].where((s) => s.trim().isNotEmpty).toList();
+    return parts.isNotEmpty ? parts.join(' ') : a.userGroup;
+  }
+
+  /// 单个作者块：头像在上，昵称/角色/等级/站点标识/签名在下，整块可点
+  Widget _personBlock(
+    ColorScheme cs, {
+    required String uid,
+    required String nickname,
+    required String level,
+    required String role,
+    required String signature,
+    required String siteHost,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            UserAvatar(
+              uid: uid,
+              nickname: nickname,
+              radius: 28,
+              siteHost: siteHost,
+              tapAction: AvatarTapAction.none,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              nickname.isEmpty ? '—' : nickname,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            // 角色标签：区分「二改作者」与「上游作者」，用强调色以便一眼看出
+            const SizedBox(height: 4),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: cs.primaryContainer,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                role,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onPrimaryContainer,
+                ),
+              ),
+            ),
+            if (level.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: cs.secondaryContainer,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  level,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSecondaryContainer,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 4),
+            _siteBadge(cs, siteHost),
+            if (signature.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                signature,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
   /// 用户所属站点标识（如 MT论坛）：头像、链接与 Referer 都按该站点归属
   Widget _siteBadge(ColorScheme cs, String host) {
     return Container(
@@ -391,16 +232,58 @@ extension on _AboutPageState {
     if (target != null) context.push(target);
   }
 
-  Widget _sectionTitle(String text) {
+  Widget _sectionTitle(String text, {Widget? trailing}) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: cs.onSurfaceVariant,
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+          ),
+          if (trailing != null) trailing,
+        ],
+      ),
+    );
+  }
+
+  /// 「作者」标题右侧的刷新按钮：强制重新抓取作者资料（签名改了想立刻看到时用）
+  Widget _authorRefreshButton(ColorScheme cs) {
+    return InkWell(
+      onTap: _refreshingProfiles ? null : _refreshProfiles,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _refreshingProfiles
+                ? SizedBox(
+                    width: 11,
+                    height: 11,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  )
+                : Icon(
+                    Icons.refresh_rounded,
+                    size: 13,
+                    color: cs.onSurfaceVariant,
+                  ),
+            const SizedBox(width: 3),
+            Text(
+              '刷新',
+              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+            ),
+          ],
         ),
       ),
     );
