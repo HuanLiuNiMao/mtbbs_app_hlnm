@@ -67,6 +67,48 @@ object McpFloatingBallBridge {
     private var lastColor: Int = McpFloatingBall.DEFAULT_COLOR
     private var lastIdleMillis: Long = McpFloatingBall.DEFAULT_IDLE_SECONDS * 1000L
 
+    /**
+     * 把 App 自己的 Activity 唤到前台。
+     *
+     * 为什么需要：悬浮球是**原生**窗口，App 在后台时它照样能被点；而快速弹窗是
+     * Flutter 层的 `showDialog`，弹的是 Overlay —— 引擎在后台仍然会执行，Overlay
+     * 里也确实塞进了弹窗，但 Activity 不在前台，画面不会被合成。于是用户看到的是
+     * 「点了没反应」，切回 App 才看到弹窗（就是用户反馈的 bug）。
+     *
+     * 所以点击时先由原生把 Activity 拉到前台，再通知 Dart 弹窗。
+     *
+     * 关于 Android 10+ 的「后台启动 Activity」限制：持有
+     * `SYSTEM_ALERT_WINDOW`（悬浮窗）权限的应用属于系统允许的例外情形，
+     * 而球能显示出来就说明该权限已授予，因此这里可以正常启动。
+     *
+     * 用 launcher intent + `REORDER_TO_FRONT`：Activity 已存在时只是把它带到
+     * 前面（配合 Manifest 里的 `singleTop`，不会重建、Flutter 状态不丢）；
+     * 已被系统回收时则走正常冷启动。
+     */
+    private fun bringAppToFront(context: Context) {
+        try {
+            val intent = context.packageManager
+                .getLaunchIntentForPackage(context.packageName)
+                ?: context.packageManager.getLaunchIntentForPackage(
+                    context.applicationInfo.packageName,
+                )
+            if (intent == null) {
+                Log.w(TAG, "找不到启动 Intent，无法把 App 唤到前台")
+                return
+            }
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            // 唤不起来也不该让点击丢失：Dart 侧弹窗仍会插进 Overlay，
+            // 用户下次手动切回 App 时照样能看到（也就是修复前的旧行为）。
+            Log.w(TAG, "把 App 唤到前台失败: $e")
+        }
+    }
+
     fun register(messenger: BinaryMessenger, context: Context) {
         val appContext = context.applicationContext
         val ch = MethodChannel(messenger, CHANNEL)
@@ -136,7 +178,12 @@ object McpFloatingBallBridge {
             val created = McpFloatingBall.make(context, POSITION_ID).apply {
                 setBallColor(lastColor)
                 idleDelayMillis = lastIdleMillis
-                onBallClick = { channel?.invokeMethod("onClick", null) }
+                onBallClick = {
+                    // 先把 App 唤到前台，再让 Dart 弹窗 —— 否则 App 在后台时
+                    // 弹窗只会塞进不可见的 Overlay，等切回 App 才冒出来。
+                    bringAppToFront(context)
+                    channel?.invokeMethod("onClick", null)
+                }
                 onBallLongClick = {
                     // 长按 = 用户要求关球：先通知 Dart 同步 MCP 开关，再移除视图
                     channel?.invokeMethod("onBallDismissed", null)
