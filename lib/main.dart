@@ -72,13 +72,17 @@ void main() async {
   // 所以只有宽屏复现。调大预算消除这种误淘汰（见 docs/07 #91）。
   PaintingBinding.instance.imageCache.maximumSizeBytes = 200 << 20;
 
-  // Windows 上 Dart BoringSSL 可能无法正确读取系统根证书，
-  // 导致 CERTIFICATE_VERIFY_FAILED 错误。
-  // 使用系统默认的证书校验方式运行。
+  // Windows 上**不再**全局关闭证书校验。
+  //
+  // 历史实现（`_WindowsCertOverride`）在 Windows 上把 `badCertificateCallback`
+  // 固定为 `=> true`：Dart 侧所有 HTTP 客户端（含带 Cookie 的登录态请求）
+  // 都会接受任意证书 —— 中间人可以无条件冒充论坛站点。证书链/主机名校验是
+  // 传输层身份的唯一依据，不能因为「个别机器读不到根证书」就整体关掉。
+  //
+  // 现在统一走 Dart 自带的根证书库（Flutter 3.x 已内置 Mozilla 根证书，
+  // 不再依赖系统证书存储）。若某台 Windows 机器仍然握手失败，正确做法是
+  // 补齐系统根证书 / 排查代理，而不是降级为「信任一切」。
   // 参考: https://github.com/flutter/flutter/issues/88869
-  if (Platform.isWindows) {
-    HttpOverrides.global = _WindowsCertOverride();
-  }
 
   // Android 折叠屏/自由窗口/分屏尺寸检测（原生侧缓存物理最大屏）
   await MaxScreenSize.init();
@@ -662,24 +666,6 @@ ThemeData _buildThemeData(ColorScheme cs) {
       contentTextStyle: TextStyle(color: cs.onInverseSurface),
     ),
   );
-}
-
-/// Windows 上 Dart BoringSSL 证书验证补丁
-///
-/// Flutter/Dart 在 Windows 上使用 BoringSSL（而非系统 Schannel），
-/// 某些环境下（如虚拟机、沙盒、未全量更新的系统）无法读取根证书，
-/// 导致 HTTPS 握手失败（CERTIFICATE_VERIFY_FAILED）。
-///
-/// 此补丁绕过 BoringSSL 的证书校验，让信任决策交由上层处理。
-/// 由于 App 连接的论坛站点由用户自行配置，风险可控。
-/// 参考: https://github.com/flutter/flutter/issues/88869
-class _WindowsCertOverride extends HttpOverrides {
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    return super.createHttpClient(context)
-      ..badCertificateCallback =
-          (X509Certificate cert, String host, int port) => true;
-  }
 }
 
 /// 悬浮窗权限授权回来后自动补显示 MCP 悬浮球。
