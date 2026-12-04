@@ -80,11 +80,24 @@ class AppDataFilesProvider : DocumentsProvider() {
     /**
      * documentId → File。
      *
+     * 两个约束，缺一不可：
+     * 1. **文本前缀**：documentId 必须以 `<包名>/` 开头（挡住别的 provider 伪造的 id）；
+     * 2. **路径归一化**：把 `.` / `..` 就地消解后再验证结果仍落在挂载点之内
+     *    （挡住 `pkg/data/../../..` 这类走到授权子树外的 id）。
+     *
+     * 只做 (1) 不够：`startsWith` 是纯字符串判断，`data/../../` 依然满足前缀，
+     * 拼出来的 File 会指到私有目录之外（见审计 F7）。归一化刻意**不**解析软链接：
+     * MT 扩展里的 `mt:createSymlink` 是用户主动创建的，解析后反而会把合法链接
+     * 判成越界；这里只保证"文本路径不越狱"。
+     *
      * @return null 表示虚拟根
-     * @throws FileNotFoundException documentId 不属于本 provider / 路径不存在
+     * @throws FileNotFoundException documentId 不属于本 provider / 越界 / 路径不存在
      */
     private fun fileOf(documentId: String, mustExist: Boolean = true): File? {
         if (documentId == rootId) return null
+        if (documentId.isEmpty() || documentId.hasNulChar()) {
+            throw FileNotFoundException("$documentId not found")
+        }
         val prefix = "$rootId/"
         if (!documentId.startsWith(prefix)) {
             throw FileNotFoundException("$documentId not found")
@@ -95,16 +108,132 @@ class AppDataFilesProvider : DocumentsProvider() {
         val subPath = if (slash < 0) "" else rest.substring(slash + 1)
         val base = mountPoints.firstOrNull { it.segment == segment }?.dir
             ?: throw FileNotFoundException("$documentId not found")
-        val file = if (subPath.isEmpty()) base else File(base, subPath)
+        // 归一化后再确认仍在 base 之内；resolveUnder 越界时返回 null
+        val file = resolveUnder(base, subPath)
+            ?: throw FileNotFoundException("$documentId not found")
         if (mustExist && !existsNoFollow(file)) {
             throw FileNotFoundException("$documentId not found")
         }
         return file
     }
 
+    /**
+     * 把 [relative] 拼到 [base] 下并做文本归一化；结果不在 [base] 子树内则返回 null。
+     *
+     * 空串表示 [base] 本身（挂载点根）。
+     */
+    private fun resolveUnder(base: File, relative: String): File? {
+        val basePath = normalizeAbsolutePath(base.absolutePath) ?: return null
+        if (relative.isEmpty()) return File(basePath)
+        val joined = normalizeAbsolutePath("$basePath/$relative") ?: return null
+        if (joined != basePath && !joined.startsWith("$basePath/")) return null
+        return File(joined)
+    }
+
+    /**
+     * 就地消解 `.` / `..` 的绝对路径归一化（不触碰文件系统，因此不解析软链接）。
+     *
+     * 越界（`..` 退到根之外）或非绝对路径返回 null。
+     */
+    private fun normalizeAbsolutePath(path: String): String? {
+        if (!path.startsWith("/")) return null
+        val out = ArrayList<String>()
+        for (seg in path.split('/')) {
+            when {
+                seg.isEmpty() || seg == "." -> Unit
+                seg == ".." -> {
+                    if (out.isEmpty()) return null
+                    out.removeAt(out.size - 1)
+                }
+                else -> out.add(seg)
+            }
+        }
+        return "/" + out.joinToString("/")
+    }
+
+    /**
+     * 校验并返回 SAF 传入的 `displayName`（单个文件名，不是路径）。
+     *
+     * `displayName` 由调用方给的 URI/Bundle 决定，反过来直接 `File(parent, name)`
+     * 会让 `../x` 或 `a/b` 把文件创建到父目录之外、甚至另一个挂载点里。
+     * 这里直接拒绝带分隔符 / 父目录标记的名字（见审计 F7）。
+     */
+    private fun requireSimpleName(displayName: String): String {
+        val name = displayName.trim()
+        if (name.isEmpty() ||
+            name == "." ||
+            name == ".." ||
+            name.contains('/') ||
+            name.hasNulChar()
+        ) {
+            throw FileNotFoundException("invalid display name: $displayName")
+        }
+        return name
+    }
+
+    /** 字符串里是否含 NUL（用 code 比较，避免转义字面量在工具链里被误当成真 NUL）。 */
+    private fun String.hasNulChar(): Boolean = any { it.code == 0 }
+
     /** documentId 里的子路径（用于拼子节点 id），虚拟根返回空串。 */
     private fun documentIdOf(parentId: String, name: String): String =
         if (parentId.endsWith("/")) parentId + name else "$parentId/$name"
+
+    // ==================== 符号链接边界 ====================
+    //
+    // 上面的归一化只处理文本（不解析软链接），因为 MT 会**故意**建软链接（`mt:createSymlink`），
+    // 而应用目录里本来就可能有 cache 清理残留的链接。文本判定保证不了真正的读写目标：
+    // `data/link → /sdcard/...` 之后 `pkg/data/link/x` 的文本仍在授权子树内，实际 I/O 却
+    // 落在别处。因此真正落地 I/O 之前再用 canonicalPath（会解析软链接）复核一次。
+
+    /** [file] 解析软链接后的真实路径是否仍在某个挂载点内。 */
+    private fun isInsideMount(file: File): Boolean {
+        val real = canonicalOrNull(file) ?: return false
+        for (mp in mountPoints) {
+            val root = canonicalOrNull(mp.dir) ?: continue
+            if (real == root || real.startsWith("$root/")) return true
+        }
+        return false
+    }
+
+    /**
+     * 要求 [file]（跟随软链接）在授权子树内，否则拒绝。
+     *
+     * 用于 openDocument 这类会真正读写目标文件的入口：目标确认不了就**先拒绝再做 I/O**。
+     */
+    private fun requireInsideMount(file: File) {
+        if (!isInsideMount(file)) {
+            throw FileNotFoundException("${file.path} outside authorized root")
+        }
+    }
+
+    /**
+     * 要求 [file] 的**父目录**在授权子树内，否则拒绝。
+     *
+     * 用于删除 / 改名 / 移动：这些操作本身不跟随软链接（[deleteRecursively] 只删链接），
+     * 但父目录若是指向外的链接，落点就跑出去了。
+     *
+     * [file] 本身是挂载点根时放行：它就在授权范围内，删的是授权目录自己
+     * （用户在 MT 里清空某个入口），不属于越界。
+     */
+    private fun requireParentInsideMount(file: File) {
+        if (isMountRoot(file)) return
+        val parent = file.parentFile ?: throw FileNotFoundException("${file.path} has no parent")
+        if (!isInsideMount(parent)) {
+            throw FileNotFoundException("${file.path} outside authorized root")
+        }
+    }
+
+    /** [file] 是否就是某个挂载点根（四个入口之一）。 */
+    private fun isMountRoot(file: File): Boolean {
+        val real = canonicalOrNull(file) ?: return false
+        return mountPoints.any { canonicalOrNull(it.dir) == real }
+    }
+
+    private fun canonicalOrNull(file: File): String? = try {
+        file.canonicalPath
+    } catch (_: Exception) {
+        null
+    }
 
     // ==================== Roots ====================
 
@@ -167,8 +296,31 @@ class AppDataFilesProvider : DocumentsProvider() {
 
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
         if (parentDocumentId == documentId) return false
-        if (parentDocumentId == rootId) return documentId.startsWith("$rootId/")
-        return documentId.startsWith("$parentDocumentId/")
+        if (documentId.isEmpty() || !documentId.startsWith("$rootId/")) return false
+
+        // 虚拟根的子节点 = 四个挂载点本身（`<包名>/data` 这种两段 id）
+        if (parentDocumentId == rootId) {
+            val rest = documentId.removePrefix("$rootId/")
+            if (rest.isEmpty() || rest.contains('/')) return false
+            return mountPoints.any { it.segment == rest }
+        }
+
+        // 不能只比字符串前缀：`pkg/data/../..` 也满足 `startsWith("pkg/")`，
+        // 但实际指向授权子树之外。两边都解析成真实 File 后按归一化路径比（见审计 F7）。
+        val parent = try {
+            fileOf(parentDocumentId, mustExist = false)
+        } catch (_: FileNotFoundException) {
+            null
+        } ?: return false
+        val child = try {
+            fileOf(documentId, mustExist = false)
+        } catch (_: FileNotFoundException) {
+            null
+        } ?: return false
+
+        val parentPath = normalizeAbsolutePath(parent.absolutePath) ?: return false
+        val childPath = normalizeAbsolutePath(child.absolutePath) ?: return false
+        return childPath != parentPath && childPath.startsWith("$parentPath/")
     }
 
     // ==================== 文件读写 ====================
@@ -180,6 +332,9 @@ class AppDataFilesProvider : DocumentsProvider() {
     ): ParcelFileDescriptor {
         val file = fileOf(documentId, mustExist = false)
             ?: throw FileNotFoundException("$documentId not found")
+        // 条目可能是软链接（MT 可以建）：文本路径合法不代表真正读写的目标合法，
+        // 真正 open 之前用 canonicalPath 复核（见审计 F7）
+        requireInsideMount(file)
         return ParcelFileDescriptor.open(file, parcelMode(mode))
     }
 
@@ -190,11 +345,15 @@ class AppDataFilesProvider : DocumentsProvider() {
     ): String {
         val parent = fileOf(parentDocumentId)
             ?: throw FileNotFoundException("cannot create in root")
+        // 父目录本身可能是软链接：真正落盘前确认它在授权子树内（见审计 F7）
+        requireInsideMount(parent)
+        // displayName 是调用方给的，必须当**单个文件名**用（见审计 F7）
+        val name = requireSimpleName(displayName)
         // 重名时追加 (2) (3)…，与系统文件管理器的心智模型一致
-        var target = File(parent, displayName)
+        var target = File(parent, name)
         var seq = 2
         while (target.exists()) {
-            target = File(parent, "$displayName ($seq)")
+            target = File(parent, "$name ($seq)")
             seq++
         }
         val created =
@@ -207,24 +366,38 @@ class AppDataFilesProvider : DocumentsProvider() {
 
     override fun deleteDocument(documentId: String) {
         val file = fileOf(documentId) ?: throw FileNotFoundException("cannot delete root")
+        requireParentInsideMount(file)
         if (!deleteRecursively(file)) {
             throw FileNotFoundException("failed to delete $documentId")
         }
     }
 
-    override fun removeDocument(documentId: String, parentDocumentId: String) =
+    override fun removeDocument(documentId: String, parentDocumentId: String) {
+        // 调用方声称的父目录必须与实际父目录一致，防止借 remove 删掉别处的条目
+        val file = fileOf(documentId) ?: throw FileNotFoundException("cannot remove root")
+        val declared = fileOf(parentDocumentId, mustExist = false)
+        val declaredPath = declared?.let { normalizeAbsolutePath(it.absolutePath) }
+        val actualPath = file.parentFile?.let { normalizeAbsolutePath(it.absolutePath) }
+        if (declaredPath == null || actualPath == null || declaredPath != actualPath) {
+            throw FileNotFoundException("$documentId not under $parentDocumentId")
+        }
         deleteDocument(documentId)
+    }
 
     override fun renameDocument(documentId: String, displayName: String): String {
         val file = fileOf(documentId) ?: throw FileNotFoundException("cannot rename root")
         val parent = file.parentFile
             ?: throw FileNotFoundException("$documentId has no parent")
-        val target = File(parent, displayName)
+        // 父目录可能是软链接，改名落点必须仍在授权子树内（见审计 F7）
+        requireInsideMount(parent)
+        // 同 createDocument：新名字只能当单个文件名用（见审计 F7）
+        val name = requireSimpleName(displayName)
+        val target = File(parent, name)
         if (!file.renameTo(target)) {
-            throw FileNotFoundException("failed to rename $documentId to $displayName")
+            throw FileNotFoundException("failed to rename $documentId to $name")
         }
         val parentId = documentId.substringBeforeLast('/', "")
-        return if (parentId.isEmpty()) displayName else "$parentId/$displayName"
+        return if (parentId.isEmpty()) target.name else "$parentId/${target.name}"
     }
 
     override fun moveDocument(
@@ -235,6 +408,19 @@ class AppDataFilesProvider : DocumentsProvider() {
         val source = fileOf(sourceDocumentId) ?: throw FileNotFoundException("cannot move root")
         val targetDir = fileOf(targetParentDocumentId)
             ?: throw FileNotFoundException("cannot move into root")
+        // 目标目录可能是软链接，移动落点必须仍在授权子树内（见审计 F7）
+        requireInsideMount(targetDir)
+        // 源文件必须真的在调用方声称的父目录里，否则一次 move 就能把任意
+        // 目录（包括另一个挂载点）里的数据挪走（见审计 F7）
+        val declaredParent = fileOf(sourceParentDocumentId, mustExist = false)
+        val declaredPath = declaredParent?.let { normalizeAbsolutePath(it.absolutePath) }
+        val sourcePath = normalizeAbsolutePath(source.absolutePath)
+        if (declaredPath == null ||
+            sourcePath == null ||
+            !sourcePath.startsWith("$declaredPath/")
+        ) {
+            throw FileNotFoundException("$sourceDocumentId not under $sourceParentDocumentId")
+        }
         val target = File(targetDir, source.name)
         if (target.exists() || !source.renameTo(target)) {
             throw FileNotFoundException("failed to move $sourceDocumentId")
@@ -268,6 +454,15 @@ class AppDataFilesProvider : DocumentsProvider() {
                 documentId,
                 mustExist = method != MT_METHOD_CREATE_SYMLINK,
             ) ?: throw FileNotFoundException("$documentId not found")
+            // MT 扩展会改属性 / 建链接。建链接只写链接本身，落点在父目录；
+            // 改属性会跟随软链接，目标是链接指向的真实文件 —— 因此两种情况分别校验：
+            // 建链接要求父目录在授权子树内，改属性要求**解析后**的目标仍在授权子树内
+            // （否则一个指向外部的链接就能改到别人的文件，见审计 F7）。
+            if (method == MT_METHOD_CREATE_SYMLINK) {
+                requireParentInsideMount(file)
+            } else {
+                requireInsideMount(file)
+            }
             when (method) {
                 MT_METHOD_SET_LAST_MODIFIED -> {
                     val time = extras.getLong("time")
