@@ -163,6 +163,10 @@ void main() async {
   // 防护 cookie，灌进验证页会让挑战继续拿到旧值，形成"每次冷启动都要验证"的死锁。
   VerificationGate.instance.loginCookieString = () =>
       auth.currentCookieString ?? '';
+  // 同时绑定结构化记录：验证页优先按原始 HttpOnly / Secure / Path 还原。
+  // 老账号（只有串）返回空表，验证页退回字符串路径的保守注入（见审计 F6）。
+  VerificationGate.instance.loginStructuredCookies = () =>
+      auth.currentStructuredCookies;
 
   // MCP：注入登录态快照（MCP 层不直接依赖 UI Provider），
   // 并后台拉起只读服务——未启用时不会占用端口，不阻塞首帧。
