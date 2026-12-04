@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:mtbbs/core/app/site/cookie_sync.dart';
-import 'package:mtbbs/core/app/site/site_store.dart';
 import 'package:mtbbs/core/utils/logger.dart';
 import 'package:mtbbs/widgets/common/toast_utils.dart';
 
@@ -21,8 +20,10 @@ class VerifyBrowserPage extends StatefulWidget {
   const VerifyBrowserPage({
     super.key,
     required this.url,
+    required this.baseUrl,
     required this.userAgent,
     required this.cookieString,
+    this.structuredCookies = const [],
     required this.probe,
     this.probeInterval = const Duration(seconds: 5),
     this.timeout = const Duration(seconds: 90),
@@ -30,6 +31,13 @@ class VerifyBrowserPage extends StatefulWidget {
 
   /// 触发拦截的地址（探测也用它）
   final String url;
+
+  /// **这次请求所属站点**的 baseUrl。
+  ///
+  /// 清理 / 注入都必须绑定它，不能用 `SiteStore.instance.baseUrl`（全局当前
+  /// 站点）：在 A 站页面验证 B 站时，用全局站点会 (1) 把 B 站登录 cookie 写进
+  /// A 的域、(2) 顺手清掉 A 的 WebView 登录态（见 docs/27、审计 F2）。
+  final String baseUrl;
 
   /// WebView 使用的 UA —— 与失败请求保持一致，确保验证拿到的 cookie
   /// 对后续 API 请求同样有效
@@ -42,6 +50,12 @@ class VerifyBrowserPage extends StatefulWidget {
   /// 验证页只会让挑战继续拿到旧值，挑战产生的新值又与旧值同名并存，形成
   /// "每次冷启动都要验证"的死锁（见 docs/07 #73）。
   final String cookieString;
+
+  /// 结构化登录 cookie（新版本登录后才有）。
+  ///
+  /// 非空时按原始 `domain` / `path` / `HttpOnly` / `Secure` / `SameSite` 还原；
+  /// 老账号为空表，退回 [cookieString] 的保守注入（见审计 F6）。
+  final List<StoredCookie> structuredCookies;
 
   /// 探测是否已通过（由 `VerificationGate` 提供）
   final Future<bool> Function() probe;
@@ -100,14 +114,15 @@ class _VerifyBrowserPageState extends State<VerifyBrowserPage> {
   /// （docs/07 #71）。
   Future<void> _injectCookies() async {
     try {
-      await clearCookiesForHost(SiteStore.instance.baseUrl);
+      await clearCookiesForHost(widget.baseUrl);
     } catch (e) {
       AppLogger.w('PAGE', '清空验证浏览器 cookie 失败: $e');
     }
     try {
       await syncCookieStringToWebView(
         widget.cookieString,
-        SiteStore.instance.baseUrl,
+        widget.baseUrl,
+        structured: widget.structuredCookies,
       );
     } catch (e) {
       AppLogger.w('PAGE', '验证浏览器注入登录 cookie 失败: $e');

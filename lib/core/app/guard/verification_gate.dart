@@ -38,6 +38,12 @@ class VerificationGate {
   /// 防护 cookie，灌进验证页会让挑战继续拿到旧值（见 docs/07 #73）。
   String Function()? loginCookieString;
 
+  /// 当前账号的**结构化**登录 cookie —— 由 main.dart 绑定到 `AuthProvider`。
+  ///
+  /// 有它时注入按原始 `domain` / `path` / `HttpOnly` / `Secure` / `SameSite`
+  /// 还原，不再靠猜（旧版只存 `name=value` 串，见审计 F6）。
+  List<StoredCookie> Function()? loginStructuredCookies;
+
   /// 失败冷却：用户取消或超时后，短时间内不再弹窗，避免连续骚扰
   static const Duration _failureCooldown = Duration(seconds: 60);
 
@@ -125,7 +131,13 @@ class VerificationGate {
     // 避免 cookie 与 UA 绑定导致"浏览器过了、API 还是不行"。
     _probeUrl = url;
     _probeUserAgent = userAgent;
-    final cookieString = await _cookieStringFor(ctx);
+    final cookieString = ctx.injectLoginCookies
+        ? await _cookieStringFor(ctx)
+        : '';
+    // 有结构化记录就一起带过去：验证页按原始属性还原，不再靠保守兜底
+    final structured = ctx.injectLoginCookies && ctx.isGlobal
+        ? (loginStructuredCookies?.call() ?? const <StoredCookie>[])
+        : const <StoredCookie>[];
 
     var ok = false;
     try {
@@ -136,8 +148,14 @@ class VerificationGate {
           builder: (_) => WindowChrome(
             child: VerifyBrowserPage(
               url: url,
+              // 清理 / 注入 / 回流都必须用**这次请求所属站点**的 baseUrl。
+              // 早前这里读的是 `SiteStore.instance.baseUrl`（全局当前站点），
+              // 于是「在 A 站页面验证 B 站」会把 B 的登录 cookie 写进 A 的
+              // Cookie 域，并顺手清掉 A 的 WebView 登录态（见 docs/27）。
+              baseUrl: ctx.baseUrl,
               userAgent: userAgent ?? Site.uaPc,
               cookieString: cookieString,
+              structuredCookies: structured,
               probe: _probePassed,
             ),
           ),
@@ -216,13 +234,19 @@ class VerificationGate {
         baseUrl: session.baseUrl,
       );
     }
-    // 未配置的站点：借全局客户端访问该站点（cookie 按 domain 落活跃罐）
+    // 未配置的站点：借全局客户端访问该站点（cookie 按 domain 落活跃罐）。
+    //
+    // 这条路径上活跃罐里装的是**当前站点**的登录态，与目标站点无关：
+    // - 不注入登录 cookie（否则等于把当前站点的凭据发给另一个站点）；
+    // - 不镜像回流结果到其它罐（那些罐属于当前站点，目标站点的新 cookie
+    //   写进去只会污染，见 `ApiService.mirrorToAllJarsForHost` 的适用前提）。
     if (activeJar == null) return null;
     return InterstitialContext(
       client: ApiService().dio,
       jar: activeJar,
       baseUrl: '${uri.scheme}://${uri.host}',
-      isGlobal: true,
+      isGlobal: false,
+      injectLoginCookies: false,
     );
   }
 
