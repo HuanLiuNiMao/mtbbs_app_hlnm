@@ -205,11 +205,21 @@ class BackupWebClient {
     }
   }
 
-  /// 上传备份包 JSON（PUT 覆盖写）。
+  /// 上传备份包 JSON。
   ///
-  /// 先删再写是 PiliPlus 的做法，这里保留：部分 WebDAV 实现（含坚果云）
-  /// 对「已存在文件 PUT」偶发返回 412，删掉再写最稳；删除失败一律忽略，
-  /// 因为文件本来就可能不存在。
+  /// **不预删正式文件**：早前的实现先 `DELETE` 再 `PUT`，一旦新内容写失败
+  /// （断线 / 空间不足 / 服务端 5xx），固定恢复地址上就只剩「什么都没有」，
+  /// 上一版可恢复的备份被这次失败的上传顺手删掉了。
+  ///
+  /// 现在的顺序是「先写临时对象 → 成功后再发布」：
+  /// 1. `PUT` 到同目录下的 `<文件名>.uploading`；
+  /// 2. 用 WebDAV `MOVE` + `Overwrite: T` 原子替换正式文件
+  ///    （RFC 4918 的标准动作，坚果云 / Nextcloud / Apache mod_dav 均支持）；
+  /// 3. 服务端不支持 MOVE（405 / 501）时退回「直接 PUT 覆盖」——仍不预删；
+  /// 4. 只有在直接 PUT 被拒（412 / 409，个别实现要求先删）时，才做
+  ///    「删 + 写」这最后一步，且失败会把这一情况明确写进返回消息。
+  ///
+  /// 任何一步失败都保留正式文件不动，用户仍能读回上一版。
   Future<BackupUploadResult> upload(String json, WebBackupConfig cfg) async {
     if (!cfg.usable) {
       return const BackupUploadResult(ok: false, message: '未填写有效的 WebDAV 地址');
@@ -228,33 +238,99 @@ class BackupWebClient {
     final dio = _buildDio(cfg, password);
     final folder = resolveFolderUri(cfg);
     final file = resolveFileUri(cfg);
+    final staging = resolveStagingUri(cfg);
     final bytes = utf8.encode(json).length;
+    final headers = {
+      Headers.contentTypeHeader: 'application/json; charset=utf-8',
+    };
     try {
       await _ensureFolder(dio, folder);
-      // 旧文件先删，忽略失败（不存在 / 服务端不支持 DELETE 都继续走 PUT）
-      try {
-        await dio.delete<void>(file.toString());
-      } catch (_) {}
-      final response = await dio.put<void>(
+
+      // ① 先写临时对象。这一步失败时正式文件完全没被碰过。
+      final stagingResp = await dio.put<void>(
+        staging.toString(),
+        data: json,
+        options: Options(headers: headers),
+      );
+      final stagingCode = stagingResp.statusCode ?? 0;
+      if (stagingCode < 200 || stagingCode >= 300) {
+        await _tryDelete(dio, staging);
+        return BackupUploadResult(
+          ok: false,
+          message: '上传到临时对象失败（HTTP $stagingCode），已保留上一版备份',
+          statusCode: stagingCode,
+          bytes: bytes,
+        );
+      }
+
+      // ② 用 MOVE 覆盖发布（原子替换，失败时旧文件仍在）
+      final moveCode = await _tryMoveOverwrite(dio, staging, file);
+      if (moveCode != null && moveCode >= 200 && moveCode < 300) {
+        AppLogger.i(
+          'BACKUP',
+          'WebDAV 上传 ${redactUrl(cfg.uri)}${cfg.remoteFileLabel}'
+              ' → MOVE HTTP $moveCode（$bytes 字节）',
+        );
+        return BackupUploadResult(
+          ok: true,
+          message: '已上传（MOVE HTTP $moveCode）',
+          statusCode: moveCode,
+          bytes: bytes,
+        );
+      }
+
+      // ③ MOVE 不被支持：直接 PUT 覆盖，仍然不预删
+      await _tryDelete(dio, staging);
+      final direct = await dio.put<void>(
         file.toString(),
         data: json,
-        options: Options(
-          headers: {
-            Headers.contentTypeHeader: 'application/json; charset=utf-8',
-          },
-        ),
+        options: Options(headers: headers),
       );
-      final code = response.statusCode ?? 0;
-      final ok = code >= 200 && code < 300;
-      AppLogger.i(
-        'BACKUP',
-        'WebDAV 上传 ${redactUrl(cfg.uri)}${cfg.remoteFileLabel}'
-            ' → HTTP $code（$bytes 字节）',
-      );
+      final directCode = direct.statusCode ?? 0;
+      if (directCode >= 200 && directCode < 300) {
+        AppLogger.i(
+          'BACKUP',
+          'WebDAV 上传 ${redactUrl(cfg.uri)}${cfg.remoteFileLabel}'
+              ' → PUT HTTP $directCode（$bytes 字节，服务端不支持 MOVE）',
+        );
+        return BackupUploadResult(
+          ok: true,
+          message: '已上传（HTTP $directCode）',
+          statusCode: directCode,
+          bytes: bytes,
+        );
+      }
+
+      // ④ 最后手段：个别实现（含坚果云的部分历史版本）对已存在文件的 PUT
+      //    返回 412/409，只接受「先删再写」。这是唯一会短暂清空正式文件的路径，
+      //    因此只在明确是这两个状态码时才走，并把风险写进结果消息。
+      if (directCode == 412 || directCode == 409) {
+        AppLogger.w(
+          'BACKUP',
+          'WebDAV 直接覆盖被拒（HTTP $directCode），退化为「删除后重写」',
+        );
+        await _tryDelete(dio, file);
+        final retry = await dio.put<void>(
+          file.toString(),
+          data: json,
+          options: Options(headers: headers),
+        );
+        final retryCode = retry.statusCode ?? 0;
+        final ok = retryCode >= 200 && retryCode < 300;
+        return BackupUploadResult(
+          ok: ok,
+          message: ok
+              ? '已上传（HTTP $retryCode；服务端不支持原子替换，已先删除旧文件）'
+              : '服务器不支持原子替换，且删除后重写失败（HTTP $retryCode）',
+          statusCode: retryCode,
+          bytes: bytes,
+        );
+      }
+
       return BackupUploadResult(
-        ok: ok,
-        message: ok ? '已上传（HTTP $code）' : '服务器返回 HTTP $code',
-        statusCode: code,
+        ok: false,
+        message: '服务器返回 HTTP $directCode，已保留上一版备份',
+        statusCode: directCode,
         bytes: bytes,
       );
     } on _WebDavException catch (e) {
@@ -271,8 +347,50 @@ class BackupWebClient {
       AppLogger.w('BACKUP', 'WebDAV 上传异常（${redactUrl(cfg.uri)}）：$e');
       return BackupUploadResult(ok: false, message: '$e');
     } finally {
+      // 收尾：临时对象不该留在云端（MOVE 成功时它已被改名，DELETE 是空操作）
+      await _tryDelete(dio, staging);
       dio.close(force: true);
     }
+  }
+
+  /// 上传暂存对象的地址（与正式文件同目录，MOVE 才是同卷改名）。
+  static Uri resolveStagingUri(WebBackupConfig cfg) {
+    final file = resolveFileUri(cfg);
+    final path = file.path;
+    final slash = path.lastIndexOf('/');
+    return file.replace(
+      path: '${path.substring(0, slash + 1)}'
+          '${WebBackupConfig.defaultFileName}.uploading',
+    );
+  }
+
+  /// 尝试 `MOVE` 覆盖目标；返回状态码，不支持该动作时返回 null。
+  Future<int?> _tryMoveOverwrite(Dio dio, Uri from, Uri to) async {
+    try {
+      final resp = await dio.request<void>(
+        from.toString(),
+        options: Options(
+          method: 'MOVE',
+          headers: {
+            'Destination': to.toString(),
+            // Overwrite: T = 允许覆盖目标（默认就是 T，显式声明避免个别实现按 F 处理）
+            'Overwrite': 'T',
+          },
+        ),
+      );
+      final code = resp.statusCode ?? 0;
+      if (code == 405 || code == 501) return null;
+      return code;
+    } on DioException {
+      return null;
+    }
+  }
+
+  /// 尽力删除，失败一律忽略（清理临时对象 / 旧文件都属"删不掉也无所谓"）。
+  Future<void> _tryDelete(Dio dio, Uri target) async {
+    try {
+      await dio.delete<void>(target.toString());
+    } catch (_) {}
   }
 
   /// 从云端读回备份包 JSON 文本（失败时 [BackupDownloadResult.text] 为 null）。

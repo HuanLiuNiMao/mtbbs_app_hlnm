@@ -184,4 +184,58 @@ void main() {
       expect(result.message, '未填写有效的 WebDAV 地址');
     });
   });
+
+  // ==================== 原子替换的上传路径（审计 F5） ====================
+  //
+  // 旧实现 `DELETE` + `PUT`：新内容写失败时正式文件已经被删掉，上一版备份
+  // 一起消失。现在先写 `<文件名>.uploading`，再 `MOVE` 覆盖。这里锁住
+  // 「临时对象与正式文件同目录、名字不冲突」这条前提 —— 不同目录的 MOVE
+  // 不是改名而是跨卷复制，原子性就不成立了。
+
+  group('上传暂存对象', () {
+    test('与正式文件同目录，且文件名不同（保证 MOVE 是同卷改名）', () {
+      const cfg = WebBackupConfig(
+        uri: 'https://dav.jianguoyun.com/dav/',
+        username: 'u',
+      );
+      final file = BackupWebClient.resolveFileUri(cfg);
+      final staging = BackupWebClient.resolveStagingUri(cfg);
+
+      expect(
+        staging.pathSegments.sublist(0, staging.pathSegments.length - 1),
+        file.pathSegments.sublist(0, file.pathSegments.length - 1),
+      );
+      expect(staging.pathSegments.last, isNot(file.pathSegments.last));
+      expect(
+        staging.pathSegments.last,
+        '${WebBackupConfig.defaultFileName}.uploading',
+      );
+    });
+
+    test('自定义目录时也落在同一目录里', () {
+      const cfg = WebBackupConfig(
+        uri: 'https://example.com/dav/',
+        username: 'u',
+        directory: 'phone/backup',
+      );
+      final file = BackupWebClient.resolveFileUri(cfg);
+      final staging = BackupWebClient.resolveStagingUri(cfg);
+      final folder = BackupWebClient.resolveFolderUri(cfg);
+
+      expect(staging.toString().startsWith(folder.toString()), isTrue);
+      expect(file.toString().startsWith(folder.toString()), isTrue);
+      expect(staging, isNot(file));
+    });
+
+    test('暂存地址不带 query / fragment / userinfo（与正式文件同规则）', () {
+      const cfg = WebBackupConfig(
+        uri: 'https://user:pass@example.com/dav/?token=abc#frag',
+        username: 'u',
+      );
+      final staging = BackupWebClient.resolveStagingUri(cfg);
+      expect(staging.hasQuery, isFalse);
+      expect(staging.hasFragment, isFalse);
+      expect(staging.userInfo, isEmpty);
+    });
+  });
 }
