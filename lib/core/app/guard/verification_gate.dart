@@ -264,10 +264,29 @@ class VerificationGate {
         jar: ctx.jar,
         baseUrl: ctx.baseUrl,
       );
-      // 客户端级 cookie 补写到本站点其它罐 —— 仅全局站点：跨站点作用域罐是
-      // 长生命周期实例，另写一份会与它们的内存副本互相覆盖（见 docs/27）。
+      // 只把「与账号无关的防护 cookie」补写到本站点其它罐。
+      //
+      // 早前这里直接把 `syncWebViewCookiesToJar` 返回的「罐里原本没有的 cookie」
+      // 全量镜像：那个集合只看**名字有没有出现过**，不看用途。站点如果在验证
+      // 过程中下发一条新的会话 / 身份 cookie，它就会被写进游客罐和其它账号罐
+      // —— 相当于把当前账号的登录态复制给别人。
+      //
+      // 现在先按用途分类（见 `isAccountBoundCookie`），身份类 cookie 一律留在
+      // 原罐；只有明确属于「防护 / 客户端级」的条目才跨罐扩散。
       if (ctx.isGlobal) {
-        await ApiService().mirrorToAllJarsForHost(newCookies);
+        final shared = newCookies
+            .where((c) => !isAccountBoundCookie(c.name))
+            .toList(growable: false);
+        final skipped = newCookies.length - shared.length;
+        if (skipped > 0) {
+          AppLogger.d(
+            'PAGE',
+            '跳过 $skipped 条身份类 cookie 的跨罐复制（只留在当前账号罐）',
+          );
+        }
+        if (shared.isNotEmpty) {
+          await ApiService().mirrorToAllJarsForHost(shared);
+        }
       }
     } catch (e) {
       AppLogger.d('PAGE', '探测前回流 cookie 失败: $e');
