@@ -50,11 +50,20 @@ class InterstitialContext {
   /// 初始化前访问会抛 `LateInitializationError`（见 docs/07 #105）。
   final bool isGlobal;
 
+  /// 是否允许把「登录态 cookie」注入验证页。
+  ///
+  /// 未配置的站点会借用全局客户端访问（`_contextForUrl` 的兜底分支），此时
+  /// 活跃罐里的登录 cookie 属于**另一个站点**，绝不能注入到目标站点的 WebView
+  /// 里 —— 那等于把 A 站的凭据发给 B 站。这类上下文只回流服务端新下发的
+  /// cookie，不注入任何已有凭据。
+  final bool injectLoginCookies;
+
   const InterstitialContext({
     required this.client,
     required this.jar,
     required this.baseUrl,
     this.isGlobal = false,
+    this.injectLoginCookies = true,
   });
 }
 
