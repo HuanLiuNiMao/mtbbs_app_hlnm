@@ -1,8 +1,12 @@
+import 'dart:convert';
 import 'dart:io' show Cookie;
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' as webview;
 import 'package:mtbbs/core/utils/logger.dart';
+import 'package:mtbbs/models/stored_cookie.dart';
+
+export 'package:mtbbs/models/stored_cookie.dart' show StoredCookie;
 
 // ==================== 核心 / 临时 Cookie ====================
 //
@@ -62,29 +66,198 @@ String coreCookiesOf(String cookieStr) {
       .join('; ');
 }
 
+// ==================== 跨罐共享的白名单 ====================
+//
+// 验证流程结束后，会把「本次新拿到的 cookie」补写到本站点的其它罐（游客罐 +
+// 其余账号罐），否则每切一个账号都要重新过一遍人机验证。
+//
+// 但「新拿到的」只说明名字没出现过，**不说明它与账号无关**。站点若在验证过程
+// 中新下发一条会话 / 身份 cookie，按名字差集扩散就等于把当前账号的登录态复制
+// 给其它账号。
+//
+// 因此这里改成**白名单**：只有明确属于「边缘防护 / 客户端级」的条目才允许跨罐
+// 复制，其余一律视为账号相关，留在原罐。判断依据是名字本身（`cookie_jar` 的
+// `Cookie` 在 `saveFromResponse` 之后拿不到服务端语义，只能按已知的防护族名匹配）。
+
+/// 已知的「与账号无关」的防护 / 客户端级 cookie 名（或其前缀）。
+///
+/// 只收录实际见过的反爬 / CDN 族：
+/// - `acw_*` / `acw_sc__v2`：阿里云滑块（本站最常见的挑战）
+/// - `cdn_sec_tc` / `__cf_bm` / `cf_clearance` / `_cfuvid`：Cloudflare
+/// - `__jsluid*` / `__jsl_clearance*`：加速乐
+/// - `ssxmod_itna*` / `sajssdk_*`：瑞数
+/// - `Hm_lvt_*` / `Hm_lpvt_*`：百度统计（纯统计，与身份无关）
+///
+/// 新增条目时请确认：该 cookie 在所有账号下取值相同（按 IP / UA 下发），
+/// 且**不能**单独用于识别登录用户。
+const List<String> kSharedCookiePrefixes = [
+  'acw_',
+  'cdn_sec_',
+  '__cf',
+  'cf_clearance',
+  '_cfuvid',
+  '__jsluid',
+  '__jsl_clearance',
+  'ssxmod_',
+  'sajssdk_',
+  'hm_lvt_',
+  'hm_lpvt_',
+];
+
+/// 该 cookie 是否**与账号绑定**（= 不允许跨罐复制）。
+///
+/// 判定采取「默认绑定」：不在 [kSharedCookiePrefixes] 白名单里的一律算账号相关。
+/// 这样即使站点新增了某种会话 cookie，也只会留在当前账号罐里 —— 漏扩散的代价
+/// 是「切账号后可能要重新验证一次」，而不是把凭据发给别的账号。
+bool isAccountBoundCookie(String name) {
+  if (name.isEmpty) return true;
+  final lower = name.toLowerCase();
+  for (final prefix in kSharedCookiePrefixes) {
+    if (lower.startsWith(prefix)) return false;
+  }
+  return true;
+}
+
+/// 把 WebView 的 Cookie 转成可持久化的结构化记录（保留作用域与安全属性）。
+///
+/// 与 [toJarCookies] 的区别：那个是喂 `CookieJar` 的（domain 统一加前导点号、
+/// 一律按会话 cookie）；这里是**存档**用的，必须原样保留 `HttpOnly` / `Secure` /
+/// `Path` / `SameSite`，否则重新注入时这些约束就永久丢失了（见 F6）。
+///
+/// `expiresDate` 依旧不保留：各端单位不可信，且登录态本就按会话 cookie 处理
+/// （见 docs/07 #73）。
+List<StoredCookie> toStoredCookies(
+  List<webview.Cookie> webCookies,
+  Uri siteUri,
+) {
+  final out = <StoredCookie>[];
+  for (final wc in webCookies) {
+    if (wc.name.isEmpty) continue;
+    final rawDomain = (wc.domain ?? '').trim();
+    final path = (wc.path ?? '/').trim();
+    out.add(
+      StoredCookie(
+        name: wc.name,
+        value: wc.value,
+        // 取不到 domain 时留空：注入阶段按目标 host 处理，不擅自放宽到父域
+        domain: rawDomain.isEmpty ? siteUri.host : rawDomain,
+        path: path.isEmpty ? '/' : path,
+        secure: wc.isSecure ?? (siteUri.scheme == 'https'),
+        httpOnly: wc.isHttpOnly ?? false,
+        sameSite: _sameSiteName(wc.sameSite),
+      ),
+    );
+  }
+  return out;
+}
+
+/// `HTTPCookieSameSitePolicy` → 小写名字（存档用，未知返回 null）。
+String? _sameSiteName(webview.HTTPCookieSameSitePolicy? policy) {
+  switch (policy) {
+    case webview.HTTPCookieSameSitePolicy.NONE:
+      return 'none';
+    case webview.HTTPCookieSameSitePolicy.LAX:
+      return 'lax';
+    case webview.HTTPCookieSameSitePolicy.STRICT:
+      return 'strict';
+    default:
+      return null;
+  }
+}
+
+/// 把存档的结构化 Cookie 写回 WebView。
+///
+/// 逐条按**原始** `domain` / `path` / `HttpOnly` / `Secure` / `SameSite` 还原；
+/// 只写入适用于 [baseUrl] 站点的那几条（存档可能混着别的域的条目）。
+/// 返回实际写入条数，供调用方在「一条都没写进去」时决定是否降级。
+Future<int> injectStoredCookies(
+  List<StoredCookie> cookies,
+  String baseUrl,
+) async {
+  final uri = Uri.tryParse(baseUrl);
+  if (uri == null || uri.host.isEmpty) return 0;
+  final manager = webview.CookieManager.instance();
+  var written = 0;
+  for (final cookie in cookies) {
+    if (!cookie.isValid || !cookie.matchesHost(uri.host)) continue;
+    try {
+      await manager.setCookie(
+        url: webview.WebUri(baseUrl),
+        name: cookie.name,
+        value: cookie.value,
+        domain: cookie.domain,
+        path: cookie.path,
+        isSecure: cookie.secure,
+        isHttpOnly: cookie.httpOnly,
+        sameSite: _sameSitePolicyOf(cookie.sameSite),
+      );
+      written++;
+    } catch (e) {
+      AppLogger.d('PAGE', '注入结构化 cookie "${cookie.name}" 失败: $e');
+    }
+  }
+  return written;
+}
+
+webview.HTTPCookieSameSitePolicy? _sameSitePolicyOf(String? name) {
+  switch ((name ?? '').toLowerCase()) {
+    case 'none':
+      return webview.HTTPCookieSameSitePolicy.NONE;
+    case 'lax':
+      return webview.HTTPCookieSameSitePolicy.LAX;
+    case 'strict':
+      return webview.HTTPCookieSameSitePolicy.STRICT;
+    default:
+      return null;
+  }
+}
+
 // ==================== Dio → WebView ====================
 
-/// 将账号 Cookie 字符串同步到 WebView 原生 CookieManager
+/// 将账号 Cookie 同步到 WebView 原生 CookieManager
 ///
 /// 每次打开内置浏览器或切换账号时调用，确保 WebView 携带与 API 请求相同的 Cookie。
-/// cookieStr 格式：`name1=value1; name2=value2`
+///
+/// 两种来源，优先级不同：
+/// 1. [structured] 非空 —— 用 [injectStoredCookies] 按**原始** domain / path /
+///    HttpOnly / Secure / SameSite 逐条还原（新版本登录后都会存这份）；
+/// 2. 只有 [cookieStr]（`name1=value1; name2=value2`）—— 旧版本留下的记录，
+///    原始属性已经丢失，此时走**保守兜底**：按 `HttpOnly` + `Secure`（HTTPS 站点）
+///    注入。宁可让页面脚本读不到，也不要凭空把服务端的保护性属性放宽成「无约束」。
+///    这类账号建议用户在设置里重新登录一次，之后就会升级成结构化记录。
 ///
 /// 注意：重复调用会覆盖同名 Cookie（domain/path/name 相同），不会产生重复条目。
 Future<void> syncCookieStringToWebView(
   String? cookieStr,
-  String baseUrl,
-) async {
+  String baseUrl, {
+  List<StoredCookie> structured = const [],
+}) async {
   final url = webview.WebUri(baseUrl);
-  if (cookieStr == null || cookieStr.isEmpty) {
+  final hasStructured = structured.isNotEmpty;
+  if (!hasStructured && (cookieStr == null || cookieStr.isEmpty)) {
     // 空 Cookie = 游客态：只清本站点，不动其他站点
     await clearCookiesForHost(baseUrl);
     return;
   }
 
-  final host = Uri.parse(baseUrl).host;
+  if (hasStructured) {
+    final written = await injectStoredCookies(structured, baseUrl);
+    if (written > 0) return;
+    // 结构化记录一条都没写进去（存档来自别的域 / 平台拒绝）时退回字符串路径，
+    // 否则内置浏览器会变成"未登录"
+    AppLogger.w(
+      'PAGE',
+      '结构化 cookie 未写入任何条目（${structured.length} 条存档），退回字符串注入',
+    );
+    if (cookieStr == null || cookieStr.isEmpty) return;
+  }
+
+  final uri = Uri.parse(baseUrl);
+  final host = uri.host;
+  final secureSite = uri.scheme == 'https';
   // 只注入核心 cookie：临时 cookie（防护类）由站点自己下发，把手里那条旧值灌回去
   // 只会让挑战继续基于旧值进行（见 docs/07 #73）
-  for (final pair in coreCookiesOf(cookieStr).split(';')) {
+  for (final pair in coreCookiesOf(cookieStr!).split(';')) {
     final trimmed = pair.trim();
     if (trimmed.isEmpty) continue;
     final eq = trimmed.indexOf('=');
@@ -97,6 +270,10 @@ Future<void> syncCookieStringToWebView(
       value: value,
       domain: host, // 不使用前导点号，某些平台不支持带前导点号的 domain
       path: '/',
+      // 旧记录没有属性信息：保守地按 HttpOnly + Secure 注入，避免把服务端
+      // 原本受保护的登录 cookie 重建成脚本可读、明文可发的普通 cookie
+      isHttpOnly: true,
+      isSecure: secureSite,
     );
   }
 }

@@ -116,4 +116,102 @@ void main() {
       );
     });
   });
+
+  // ==================== 结构化存档（审计 F6） ====================
+  //
+  // 旧实现只把登录态存成 `name=value` 串，重新注入 WebView 时 HttpOnly /
+  // Secure / Path / SameSite 全部丢失。这里锁住「存档时保留这些属性」与
+  // 「跨账号复制只走白名单」两条规则。
+
+  group('结构化 Cookie 存档', () {
+    test('保留 HttpOnly / Secure / Path / SameSite 与原始 domain', () {
+      final stored = toStoredCookies([
+        Cookie(
+          name: 'cQWy_2132_auth',
+          value: 'abc',
+          domain: 'bbs.binmt.cc',
+          path: '/forum',
+          isSecure: true,
+          isHttpOnly: true,
+          sameSite: HTTPCookieSameSitePolicy.LAX,
+        ),
+      ], siteUri);
+
+      expect(stored, hasLength(1));
+      final c = stored.first;
+      expect(c.name, 'cQWy_2132_auth');
+      expect(c.value, 'abc');
+      expect(c.domain, 'bbs.binmt.cc');
+      expect(c.path, '/forum');
+      expect(c.secure, isTrue);
+      expect(c.httpOnly, isTrue);
+      expect(c.sameSite, 'lax');
+    });
+
+    test('缺 domain 时用站点 host 补齐，不擅自放宽到父域', () {
+      final stored = toStoredCookies([
+        Cookie(name: 'sid', value: '1'),
+      ], siteUri);
+      expect(stored.first.domain, 'bbs.binmt.cc');
+      expect(stored.first.domain!.startsWith('.'), isFalse);
+    });
+
+    test('空名条目跳过', () {
+      expect(toStoredCookies([Cookie(name: '', value: 'x')], siteUri), isEmpty);
+    });
+
+    test('JSON 往返保留属性；老记录（无 cookies 键）返回空表', () {
+      final stored = toStoredCookies([
+        Cookie(
+          name: 'auth',
+          value: 'v',
+          domain: 'bbs.binmt.cc',
+          isSecure: true,
+          isHttpOnly: true,
+          sameSite: HTTPCookieSameSitePolicy.STRICT,
+        ),
+      ], siteUri);
+      final round = StoredCookie.listFromJson(
+        stored.map((c) => c.toJson()).toList(),
+      );
+      expect(round, hasLength(1));
+      expect(round.first.httpOnly, isTrue);
+      expect(round.first.secure, isTrue);
+      expect(round.first.sameSite, 'strict');
+      expect(StoredCookie.listFromJson(null), isEmpty);
+      expect(StoredCookie.listFromJson(<Object>[]), isEmpty);
+    });
+
+    test('matchesHost：host-only 精确匹配 / 父域后缀匹配 / 空域放行', () {
+      const hostOnly = StoredCookie(name: 'a', value: '1', domain: 'bbs.binmt.cc');
+      const parent = StoredCookie(name: 'b', value: '2', domain: '.binmt.cc');
+      const noDomain = StoredCookie(name: 'c', value: '3');
+      expect(hostOnly.matchesHost('bbs.binmt.cc'), isTrue);
+      expect(hostOnly.matchesHost('www.binmt.cc'), isFalse);
+      expect(parent.matchesHost('bbs.binmt.cc'), isTrue);
+      // 后缀匹配必须按标签边界，不能 `evilbinmt.cc` 也算
+      expect(parent.matchesHost('evilbinmt.cc'), isFalse);
+      expect(noDomain.matchesHost('anything.example'), isTrue);
+    });
+  });
+
+  group('跨罐复制的白名单（审计 F3）', () {
+    test('已知防护 / 统计族可以跨账号复制', () {
+      expect(isAccountBoundCookie('acw_tc'), isFalse);
+      expect(isAccountBoundCookie('acw_sc__v2'), isFalse);
+      expect(isAccountBoundCookie('__cf_bm'), isFalse);
+      expect(isAccountBoundCookie('cf_clearance'), isFalse);
+      expect(isAccountBoundCookie('__jsluid_h'), isFalse);
+      expect(isAccountBoundCookie('Hm_lvt_abc'), isFalse);
+    });
+
+    test('会话 / 身份类默认绑定账号（不跨账号复制）', () {
+      expect(isAccountBoundCookie('cQWy_2132_auth'), isTrue);
+      expect(isAccountBoundCookie('cQWy_2132_sid'), isTrue);
+      expect(isAccountBoundCookie('cQWy_2132_saltkey'), isTrue);
+      // 站点将来新增的未知 cookie 也按绑定处理（默认拒绝扩散）
+      expect(isAccountBoundCookie('some_new_session'), isTrue);
+      expect(isAccountBoundCookie(''), isTrue);
+    });
+  });
 }

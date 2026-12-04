@@ -46,17 +46,35 @@ extension AuthAccounts on AuthProvider {
     return a.uid == '0' ? null : a.cookieString;
   }
 
+  /// 当前活跃账号的**结构化**登录 Cookie（游客或老账号返回空表）。
+  ///
+  /// 验证页 / 内置浏览器注入时优先用它，才能把 `HttpOnly` / `Secure` / `Path`
+  /// 原样还原；空表表示该账号是旧版本存的（只有串），调用方退回字符串路径
+  /// 的保守注入（见审计 F6）。
+  List<StoredCookie> get currentStructuredCookies {
+    final idx = _currentActiveIndex;
+    if (idx < 0 || idx >= _currentAccounts.length) return const [];
+    final a = _currentAccounts[idx];
+    return a.uid == '0' ? const [] : a.cookies;
+  }
+
   // ==================== 网页登录 ====================
 
   Future<bool> saveWebLogin(
     String username,
     String uid,
-    String cookieStr,
-  ) async {
+    String cookieStr, {
+    List<StoredCookie> structured = const [],
+  }) async {
     if (cookieStr.isEmpty) return false;
     try {
       final name = username.isNotEmpty ? username : uid;
-      final saved = await _saveCookieToAccount(name, uid, cookieStr);
+      final saved = await _saveCookieToAccount(
+        name,
+        uid,
+        cookieStr,
+        structured: structured,
+      );
       if (saved) await refreshCurrentUserInfo();
       return saved;
     } catch (e) {
@@ -277,8 +295,9 @@ extension AuthAccounts on AuthProvider {
   Future<bool> _saveCookieToAccount(
     String username,
     String uid,
-    String cookieStr,
-  ) async {
+    String cookieStr, {
+    List<StoredCookie> structured = const [],
+  }) async {
     if (cookieStr.isEmpty) return false;
     final name = username.isNotEmpty ? username : '用户$uid';
 
@@ -307,11 +326,22 @@ extension AuthAccounts on AuthProvider {
       _currentAccounts[idx].uid = uid;
       _currentAccounts[idx].username = name;
       _currentAccounts[idx].cookieString = cookieStr;
+      // 有结构化属性就一并保存（注入时按原样还原 HttpOnly / Secure / Path）
+      if (structured.isNotEmpty) {
+        _currentAccounts[idx].cookies = List<StoredCookie>.from(structured);
+      }
       _currentAccounts[idx].expired = false;
       _currentActiveIndex = idx;
     } else {
       _currentAccounts.add(
-        Account(username: name, uid: uid, cookieString: cookieStr),
+        Account(
+          username: name,
+          uid: uid,
+          cookieString: cookieStr,
+          cookies: structured.isNotEmpty
+              ? List<StoredCookie>.from(structured)
+              : const [],
+        ),
       );
       _currentActiveIndex = _currentAccounts.length - 1;
     }
