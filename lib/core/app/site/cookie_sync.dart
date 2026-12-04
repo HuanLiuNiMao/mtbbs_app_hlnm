@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io' show Cookie;
 
 import 'package:cookie_jar/cookie_jar.dart';
