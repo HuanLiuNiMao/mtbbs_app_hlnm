@@ -228,8 +228,16 @@ extension on _ThreadViewPageState {
 
   // ==================== 自动缓存写入 ====================
 
-  /// 写入自动缓存（不 await），并记录缓存键供评论页回写
-  void _writeAutoCache(ThreadViewData data) {
+  /// 写入自动缓存（不 await），并记录缓存键供评论页回写。
+  ///
+  /// [host] / [viewer] 必须由**发起请求的一方**在请求开始时捕获后传入：
+  /// 缓存键含这两个字段，用写入时的全局 `_session` getter 取值会让
+  /// 「A 账号请求、切到 B 之后才返回」的正文被记到 B 名下。
+  void _writeAutoCache(
+    ThreadViewData data, {
+    required String host,
+    required String viewer,
+  }) {
     if (_isCacheMode) return;
     // 用户可在「帖子缓存管理」里关闭自动缓存：关闭后只停止写入，
     // 已有缓存仍可在缓存管理页查看/导出。
@@ -238,8 +246,8 @@ extension on _ThreadViewPageState {
     if (service.isDisabled) return;
     final pending = service.onThreadLoaded(
       data: data,
-      host: _session.host,
-      viewer: _session.uid,
+      host: host,
+      viewer: viewer,
       authorid: widget.authorid,
     );
     _autoCachePending = pending;
@@ -250,16 +258,23 @@ extension on _ThreadViewPageState {
 
   /// 加载失败时查询该帖的可选缓存（自动 + 离线），供错误页显示「查看缓存」。
   ///
+  /// [host] / [viewer] 必须由调用方在**请求发起时**捕获后传入，不能在这里读
+  /// `_session` —— 切号后 `_session` 已经是新身份，用它查缓存会把新账号的
+  /// 快照当成旧请求的结果展示出来（见审计 F4）。
+  ///
   /// 返回空列表表示确实没有可查看的缓存（或缓存库不可用）；查询异常也只
   /// 降级为无缓存，不能影响错误页展示。
-  Future<List<ThreadSnapshotMeta>> _errorCacheCandidatesForThread() async {
+  Future<List<ThreadSnapshotMeta>> _errorCacheCandidatesForThread({
+    required String host,
+    required String viewer,
+  }) async {
     final service = ThreadCacheService.instance;
     if (service.isDisabled) return const [];
     try {
       return await service.snapshotsForThread(
-        host: _session.host,
+        host: host,
         tid: widget.tid,
-        viewer: _session.uid,
+        viewer: viewer,
       );
     } catch (e) {
       AppLogger.w('THREAD_CACHE', '查询错误页缓存失败: $e');

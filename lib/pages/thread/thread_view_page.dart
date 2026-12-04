@@ -226,6 +226,14 @@ class _ThreadViewPageState extends State<ThreadViewPage> {
   String _identityKey = '';
   bool _identityBound = false;
 
+  /// 身份代次 —— 每次站点/账号切换递增。
+  ///
+  /// 请求发起时捕获，返回时核对：代次不符说明响应属于**上一个身份**，
+  /// 必须整个丢弃（不写界面、不写浏览记录、不写帖子缓存）。缓存键本身含
+  /// `host` 与 `viewer`，早前的实现却在写入时才读 `_session.uid`，于是
+  /// 「A 账号发出的请求、切到 B 之后才返回」会把 A 可见的正文存成 B 的缓存。
+  int _identityEpoch = 0;
+
   /// 当前回复目标（null = 评论帖子；非空 = 回复该评论）
   String? _replyTargetName;
   String? _replyTargetPid;
@@ -279,6 +287,8 @@ class _ThreadViewPageState extends State<ThreadViewPage> {
     final key = _identityKeyOf();
     if (key == _identityKey) return;
     _identityKey = key;
+    // 作废所有在途响应：它们属于上一个身份，落地会串号（界面 / 浏览记录 / 缓存）
+    _identityEpoch++;
     if (!_editorExpanded) return;
     _collapseEditor();
     _images.reset();

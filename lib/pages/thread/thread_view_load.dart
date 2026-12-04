@@ -30,6 +30,10 @@ extension on _ThreadViewPageState {
       _error = null;
       _errorCacheCandidates = const [];
     });
+    // 请求发起时把身份定住：响应回来时若身份已变，整份结果作废
+    final epoch = _identityEpoch;
+    final host = _session.host;
+    final viewer = _session.uid;
     try {
       int targetPage = widget.initialPage;
       bool pidMode = false;
@@ -49,7 +53,7 @@ extension on _ThreadViewPageState {
         throw Exception(page1Result['message']?.toString() ?? '加载失败');
       }
       final page1Data = ThreadViewData.fromMap(page1Result, widget.tid);
-      if (!mounted) return;
+      if (!mounted || epoch != _identityEpoch) return;
       final d = page1Data;
       _totalPages = d.totalPages;
       _data = d;
@@ -63,8 +67,9 @@ extension on _ThreadViewPageState {
       // 页码确定后再记录：初始进入非第 1 页时，历史与「稍后再看」都要落正确页码
       _recordThreadHistory();
 
-      // 新帖自动缓存：不 await，缓存 IO 不阻塞渲染
-      _writeAutoCache(d);
+      // 新帖自动缓存：不 await，缓存 IO 不阻塞渲染。
+      // host / viewer 用**发起请求时**的身份，不能用写入时的全局 getter。
+      _writeAutoCache(d, host: host, viewer: viewer);
 
       AppLogger.i(
         'PAGE',
@@ -83,8 +88,13 @@ extension on _ThreadViewPageState {
       AppLogger.w('PAGE', 'ThreadViewPage error: $cleanMsg');
       // 先查缓存再一次性 setState：错误页出现时「查看缓存」按钮同步就位，
       // 不会先渲染一帧无按钮的错误页再补上。
-      final candidates = await _errorCacheCandidatesForThread();
-      if (!mounted) return;
+      // 用请求发起时捕获的 host / viewer 查，避免切号后把新身份的缓存
+      // 当成这次（旧身份）请求的结果（见审计 F4）。
+      final candidates = await _errorCacheCandidatesForThread(
+        host: host,
+        viewer: viewer,
+      );
+      if (!mounted || epoch != _identityEpoch) return;
       _setState(() {
         _error = cleanMsg.isEmpty ? '加载失败' : cleanMsg;
         _loading = false;
@@ -121,6 +131,9 @@ extension on _ThreadViewPageState {
     _setState(() {
       _pageLoading = true;
     });
+    // 分页请求同样要绑定身份：翻页途中切账号时，旧账号可见的楼层不能落到
+    // 新身份的界面与缓存里
+    final epoch = _identityEpoch;
     try {
       await EmojiService().load();
       final raw = await detail_api.getThreadDetail(
@@ -134,6 +147,14 @@ extension on _ThreadViewPageState {
       }
       final data = ThreadViewData.fromMap(raw, widget.tid);
       if (!mounted) return false;
+      if (epoch != _identityEpoch) {
+        // 身份已切换：丢弃这一页，恢复加载态即可（不写界面、不写缓存）
+        AppLogger.i('PAGE', 'comment page $page 结果属于旧身份，已丢弃');
+        _setState(() {
+          _pageLoading = false;
+        });
+        return false;
+      }
       final oldTotalPages = _totalPages;
       final actualPage = data.currentPage;
       if (extend && actualPage > _currentPage) {
@@ -283,6 +304,10 @@ extension on _ThreadViewPageState {
       return;
     }
     AppLogger.i('PAGE', 'refresh: page1 + page$_currentPage');
+    // 刷新同样绑定身份：刷新途中切账号时丢弃旧身份的结果
+    final epoch = _identityEpoch;
+    final host = _session.host;
+    final viewer = _session.uid;
     // 先请求第 1 页（主帖 + 第 1 页评论），成功才整体替换，失败保留旧内容
     try {
       await EmojiService().load();
@@ -295,7 +320,7 @@ extension on _ThreadViewPageState {
       if (raw['success'] != true) {
         throw Exception(raw['message']?.toString() ?? '加载失败');
       }
-      if (!mounted) return;
+      if (!mounted || epoch != _identityEpoch) return;
       final d = ThreadViewData.fromMap(raw, widget.tid);
       _setState(() {
         _commentPages[1] = List<PostItem>.from(d.posts);
@@ -305,7 +330,7 @@ extension on _ThreadViewPageState {
         // 刷新第 1 页 = 窗口重置为单页（第 1 页）
         if (_currentPage == 1) _windowEnd = 1;
       });
-      _writeAutoCache(d);
+      _writeAutoCache(d, host: host, viewer: viewer);
       AppLogger.i('PAGE', 'refresh page1 ok (${d.posts.length} posts)');
     } catch (e) {
       AppLogger.w('PAGE', 'refresh page1 failed: $e');
