@@ -355,6 +355,10 @@ extension on _ThreadViewPageState {
   ///
   /// 返回是否成功（调用方据此决定要不要给用户反馈）。
   Future<bool> _reloadMainPost() async {
+    // 重取主帖也要绑定身份（回复后解锁正文的路径同样会切账号）
+    final epoch = _identityEpoch;
+    final host = _session.host;
+    final viewer = _session.uid;
     try {
       await EmojiService().load();
       final raw = await detail_api.getThreadDetail(
@@ -365,13 +369,13 @@ extension on _ThreadViewPageState {
       );
       if (raw['success'] != true || !mounted) return false;
       final data = ThreadViewData.fromMap(raw, widget.tid);
-      if (!mounted) return false;
+      if (!mounted || epoch != _identityEpoch) return false;
       _setState(() {
         _data = data;
         _totalPages = data.totalPages;
         _liked = data.mainPost?.isLiked ?? false;
       });
-      _writeAutoCache(data);
+      _writeAutoCache(data, host: host, viewer: viewer);
       return true;
     } catch (e) {
       AppLogger.w('PAGE', 'reload main post error: $e');
