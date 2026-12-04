@@ -9,6 +9,12 @@ class Account {
   String userGroup;
   String cookieString;
 
+  /// 结构化的登录 Cookie（含 domain / path / HttpOnly / Secure / SameSite）。
+  ///
+  /// 新版本登录成功后写入；老数据为空，此时只能用 [cookieString] 兜底
+  /// （注入时走保守策略，见 `syncCookieStringToWebView`）。
+  List<StoredCookie> cookies;
+
   // 个人资料扩展
   String nickname;
   String signature;
@@ -38,6 +44,7 @@ class Account {
     this.credits = '',
     this.userGroup = '',
     this.cookieString = '',
+    this.cookies = const [],
     this.nickname = '',
     this.signature = '',
     this.customTitle = '',
@@ -64,6 +71,8 @@ class Account {
     'credits': credits,
     'userGroup': userGroup,
     'cookieString': cookieString,
+    if (cookies.isNotEmpty)
+      'cookies': cookies.map((c) => c.toJson()).toList(growable: false),
   };
 
   factory Account.fromJson(Map<String, dynamic> json) => Account(
@@ -74,5 +83,7 @@ class Account {
     credits: json['credits']?.toString() ?? '',
     userGroup: json['userGroup']?.toString() ?? '',
     cookieString: json['cookieString']?.toString() ?? '',
+    // 老数据没有 cookies 键 → 空表，注入时走「保守兜底」而不是当作无约束 cookie
+    cookies: StoredCookie.listFromJson(json['cookies']),
   );
 }

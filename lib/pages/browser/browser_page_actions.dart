@@ -50,6 +50,42 @@ extension _BrowserPageActions on _BrowserPageState {
     return cookies.map((c) => '${c.name}=${c.value}').join('; ');
   }
 
+  /// 某宿主「当前应该用的账号」的结构化 Cookie（新版本登录才会有，老账号为空）。
+  ///
+  /// 用途：结构化记录保留了 `HttpOnly` / `Secure` / `Path` / `SameSite`，注入时
+  /// 按原样还原；没有结构化记录的旧账号返回空表，注入走「保守兜底」路径，
+  /// 不会凭空放宽服务端的保护属性（见审计 F6）。
+  Future<List<StoredCookie>> _storedCookiesForHost(String host) async {
+    try {
+      if (host == SiteStore.instance.host) {
+        if (!mounted) return const [];
+        // 游客（uid=0）返回空表：游客没有登录态，不该复用某个账号的结构化记录
+        return context.read<AuthProvider>().currentStructuredCookies;
+      }
+      // 其它已添加站点：账号数据直接读库（SessionRegistry 只给名字与 uid，
+      // 结构化 Cookie 存在 Account 里，不额外建索引避免两处状态不同步）
+      final session = SessionRegistry.instance.resolve(host);
+      if (session == null) return const [];
+      final want = session.accountName;
+      // 游客会话没有账号可对应，直接走字符串（游客罐）路径
+      if (want == null || want.isEmpty) return const [];
+      final raw = await DatabaseHelper.instance.getAccountsRaw(host);
+      if (raw == null || raw.isEmpty) return const [];
+      final list = jsonDecode(raw);
+      if (list is! List) return const [];
+      for (final item in list) {
+        if (item is! Map) continue;
+        final account = Account.fromJson(Map<String, dynamic>.from(item));
+        if (account.username != want) continue;
+        return account.cookies;
+      }
+      return const [];
+    } catch (e) {
+      AppLogger.w('PAGE', '读取 $host 结构化 cookie 失败: $e');
+      return const [];
+    }
+  }
+
   /// 把某站点的账号 Cookie 注入 WebView（先清该站点旧 Cookie）。
   ///
   /// 清理与注入必须互相独立：清理失败绝不能连累注入，否则浏览器会显示成"未登录"
@@ -59,8 +95,10 @@ extension _BrowserPageActions on _BrowserPageState {
     if (host == null || baseUrl == null) return;
 
     String cookieStr = '';
+    var structured = const <StoredCookie>[];
     try {
       cookieStr = await _cookieStringForHost(host);
+      structured = await _storedCookiesForHost(host);
     } catch (e) {
       AppLogger.w('PAGE', '读取 $host 账号 cookie 失败: $e');
     }
@@ -69,9 +107,13 @@ extension _BrowserPageActions on _BrowserPageState {
     } catch (e) {
       AppLogger.w('PAGE', 'clear webview cookies failed: $e');
     }
-    if (cookieStr.isEmpty) return;
+    if (cookieStr.isEmpty && structured.isEmpty) return;
     try {
-      await syncCookieStringToWebView(cookieStr, baseUrl);
+      await syncCookieStringToWebView(
+        cookieStr,
+        baseUrl,
+        structured: structured,
+      );
     } catch (e) {
       AppLogger.w('PAGE', 'inject webview cookies failed: $e');
     }

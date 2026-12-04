@@ -70,12 +70,27 @@ extension on _WebLoginPageState {
       // 登录态只存**核心 cookie**：临时 cookie（防护类）有效期极短，存进去会在
       // 每次启动 / 切账号 / 导入导出时"复活"一条过期值，服务端便只肯回挑战页
       // （见 docs/07 #73 与 cookie_sync.dart「核心 / 临时 Cookie」）
-      final cookies = [...baseCookies, ...forumCookies];
+      //
+      // 显式声明成 List<Cookie>：baseCookies 的声明是 List<dynamic>（历史原因），
+      // 不收敛的话下游 `c.name` 全是动态访问，静态分析看不到拼写错误。
+      final cookies = <Cookie>[
+        ...baseCookies.whereType<Cookie>(),
+        ...forumCookies,
+      ];
       final prefix = inferCookiePrefix(cookies.map((c) => c.name));
-      final allCookies = cookies
+      final coreCookies = cookies
           .where((c) => isCoreCookie(c.name, prefix))
-          .map((c) => '${c.name}=${c.value}')
-          .join('; ');
+          .toList(growable: false);
+      final allCookies =
+          coreCookies.map((c) => '${c.name}=${c.value}').join('; ');
+      // 结构化存档：把 HttpOnly / Secure / Path / SameSite 一并带下来。
+      // 旧版只存 name=value，重注入时只能猜保护属性；这里按登录页实际取到的
+      // WebView cookie 属性落盘，后续注入才不会再丢失 HttpOnly（见审计 F6）。
+      // 只落核心 cookie —— 临时防护 cookie 存档会"复活"过期值（docs/07 #73）。
+      final structured = toStoredCookies(
+        coreCookies,
+        Uri.parse(SiteStore.instance.baseUrl),
+      );
 
       // 用临时 Dio 调用 userstatus API 验证登录
       final tempDio = Dio(
@@ -97,6 +112,7 @@ extension on _WebLoginPageState {
           username.isNotEmpty ? username : uid,
           uid,
           allCookies,
+          structured: structured,
         );
         if (!mounted) return;
         if (!saved) {

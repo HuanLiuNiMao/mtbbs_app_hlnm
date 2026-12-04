@@ -11,6 +11,7 @@ import 'package:mtbbs/core/app/site/cookie_sync.dart';
 import 'package:mtbbs/core/utils/db/database_helper.dart';
 import 'package:mtbbs/core/utils/logger.dart';
 import 'package:mtbbs/api/misc/userstatus/export.dart' as userstatus_api;
+import 'package:mtbbs/models/stored_cookie.dart';
 
 part 'auth_provider_account.dart';
 part 'auth_provider_accounts.dart';
